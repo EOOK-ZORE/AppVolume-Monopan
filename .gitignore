@@ -1,0 +1,5 @@
+dist/build/
+dist/archive/
+dist/apk/
+dist/*.zip
+*.so

@@ -1,0 +1,6 @@
+id=monopan_effect
+name=MonoPan Effect (2.5)
+version=2.5
+versionCode=16
+author=DSH
+description=MonoPan 2.5：新增 process 首次调用日志（确认效果是否真的进了处理链），SET_PARAM 兼容 int/short 两种 value
