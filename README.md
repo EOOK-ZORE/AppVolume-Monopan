@@ -1,5 +1,10 @@
 # MonoPan
 
+![platform](https://img.shields.io/badge/platform-Android%2010%2B-green)
+![license](https://img.shields.io/badge/license-MIT-blue)
+![version](https://img.shields.io/badge/version-2.6-orange)
+![release](https://img.shields.io/github/v/release/EOOK-ZORE/AppVolume-Monopan?label=release)
+
 一个自定义 Android `AudioEffect` 库：把任意音频会话的立体声**合并为单声道**，并可独立控制左右声道增益。
 
 > 用于补足 AOSP 自带 `downmix` 的能力缺口——它只做「多声道 → 立体声」，
@@ -85,7 +90,22 @@ dist/build/armeabi-v7a/libmonopan.so    # 32 位 HAL 用
 
 ## 5. 安装
 
-下载 Release 中的 Magisk 模块包，在 Magisk App 里安装后重启。
+Release 提供两个文件，**需要配合使用**：
+
+| 文件 | 作用 |
+| --- | --- |
+| `MonoPanEffect-2.6.zip` | Magisk 模块：音效库（32/64 位）与 `audio_effects.xml` 配置 |
+| `AppVolume-1.9.4-panrestore.apk` | 配套 App：提供「合并声道」开关，负责把效果挂到目标会话 |
+
+模块负责音效本身，App 负责挂载与下发参数。只装模块不会自动生效，需要 App 侧对目标应用开启开关。
+
+安装步骤：
+
+1. 在 Magisk App 中安装模块包，重启设备
+2. 安装配套 APK（覆盖安装即可，`versionCode 18`）
+
+> 配套 App 基于上游 [AppVolume](https://github.com/TCBOMC/AppVolume) 1.9.4 定制，
+> 源码不在本仓库，仅提供编译产物作为配套组件。
 
 模块会把 `.so` 铺到四个位置（32/64 位 × `/system` `/vendor`）：
 
