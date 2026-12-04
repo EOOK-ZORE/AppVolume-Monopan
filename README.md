@@ -174,9 +174,9 @@ monopan/
 
 | 文档 | 内容 |
 | --- | --- |
+| [MonoPan-HAL研究全记录.md](docs/MonoPan-HAL研究全记录.md) | 六轮 HAL 排查的完整技术记录、加载路径分析与约束汇总 |
 | [MonoPan-2.6-合并声道修复.md](docs/MonoPan-2.6-合并声道修复.md) | 合并声道不生效的完整排查历程与根因 |
 | [MonoPan-实现思路与反思.md](docs/MonoPan-实现思路与反思.md) | 设计取舍、实现步骤与复盘 |
-| [docs/](docs/) | 早期 HAL 研究各轮结论 |
 
 ---
 
