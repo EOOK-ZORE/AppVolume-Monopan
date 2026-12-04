@@ -15,4 +15,4 @@ find "$MODPATH/system" -type f \( -name "audio_effects.xml" -o -name "audio_effe
     *) chcon u:object_r:vendor_configs_file:s0 "$f" 2>/dev/null || true ;;
   esac
 done
-ui_print "- MonoPan 2.5：process 链路可观测"
+ui_print "- MonoPan 2.6：合并声道生效（64 字节 SET_CONFIG 布局）"
