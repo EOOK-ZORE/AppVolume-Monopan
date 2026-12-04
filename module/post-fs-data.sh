@@ -7,4 +7,4 @@ for f in /vendor/etc/audio_effects.xml /vendor/etc/audio/sku_taro/audio_effects.
   [ -f "$f" ] && chcon u:object_r:vendor_configs_file:s0 "$f" 2>/dev/null
 done
 [ -f /system/etc/audio_effects.conf ] && chcon u:object_r:system_file:s0 /system/etc/audio_effects.conf 2>/dev/null
-echo "MonoPan: boot 1.9" >> /dev/kmsg 2>/dev/null
+echo "MonoPan: boot 2.6" >> /dev/kmsg 2>/dev/null
