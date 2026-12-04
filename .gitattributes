@@ -1,0 +1,7 @@
+# 统一换行：源码用 LF，Windows 脚本保留 CRLF
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.so binary
+*.zip binary
+*.apk binary
