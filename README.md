@@ -1,7 +1,7 @@
 # MonoPan —— 自定义 AudioEffect（合并声道）
 
-> 从 AppVolume 拆出来的独立项目，**当前状态：搁置**。
-> 记录做到哪一步、卡在哪、怎么继续。
+> 从 AppVolume 拆出来的独立项目，**当前状态：合并声道已真正生效（库 2.6）**。
+> 完整排查历程见 `docs/MonoPan-2.6-合并声道修复.md`。
 
 ## 一、这是什么
 
@@ -24,7 +24,7 @@
 | effect 被 HAL 注册 | ✅ | `descriptor.apiVersion` 必须是 **2.0**（与库版本不同！） |
 | `createEffect` | ✅ | `descriptor.flags` 必须是 HIDL 编码的 **0x8**（`INSERT \| INSERT_FIRST`） |
 | `setParameter` | ⚠️ 已解决调用路径 | 本机 ROM 只暴露 `setParameter(int[], short[])`，value 只有 **2 字节** |
-| `process` 真正生效 | ❓ **卡在这里** | 已加首次调用日志，待确认效果是否进了处理链 |
+| `process` 真正生效 | ✅ **已解决** | 根因：`SET_CONFIG` 传 **64 字节**，`format`/`accessMode` 是各占 1 字节的紧凑枚举。按 AOSP 的 32 字节布局解析会把采样率 48000 读进 `format`，`process` 匹配不到分支、静默透传 |
 
 ### 已确认的设备事实（Lenovo TB-9707F / Android 13）
 
@@ -50,6 +50,13 @@
    - 否则 `vsize < 4` 会被自己拒掉
 4. **NDK 不带 `hardware/audio_effect.h`**，头文件是自包含抄的 AOSP 定义（`monopan_api.h`）
 5. **必须静态链接 libc++**（`-static-libstdc++`），设备 `/vendor` 里没有 `libc++_shared.so`
+6. **`SET_CONFIG` 是 64 字节，不是 AOSP 的 32 字节**（2.6 才定位）：
+   - 每份 32 字节，input 在前、output 在后，两份同构
+   - `+8`=采样率、`+12`=声道掩码、`+28`=`format`（**1 字节**）、`+29`=`accessMode`（**1 字节**）
+   - 按 AOSP 定义 `memcpy` 会让 `format` 读到 48000(0xbb80)，`process` 的 `switch` 全部落空
+   - 原始字节 dump 见 `docs/MonoPan-2.6-合并声道修复.md`
+7. **`EFFECT_CMD_OFFLOAD` 必须返回 `-EINVAL`**：返回 0 等于声明"支持 offload"，
+   AudioFlinger 会把效果排到 bypass 链上（offload 通路不调用 `process`）
 
 ## 四、目录
 
@@ -98,40 +105,47 @@ SELinux 用 `system_lib_file`（`customize.sh` 里已处理）。
 ## 六、验证
 
 ```sh
-# 注册是否成功（应看到 Library monopan + apiVersion 00020000 + flags 00000008）
+# 0. 模块是否真的启用了（有 disable 文件就说明没挂载）
+su -c 'ls /data/adb/modules/monopan_effect/disable'
+
+# 1. 注册是否成功（应看到 Library monopan + apiVersion 00020000 + flags 00000008）
 su -c 'dumpsys media.audio_flinger | grep -B2 -A8 -i monop'
 
-# 库侧日志（关键：process 有没有被调用）
-su -c 'cat /dev/kmsg | grep -i "MonoPan:" | tail -40'
+# 2. 库侧日志（主力通路；HAL 进程写 /dev/kmsg 不一定有权限，logcat 更可靠）
+adb logcat -s MonoPanEffect
 ```
 
 **期望看到**：
 
 ```
-MonoPan: create_effect: session=NNN ioId=0
-MonoPan: create_effect: OK
-MonoPan: SET_CONFIG: rate=48000 channelsMask=0x3 channels=2 format=0x5 access=2
-MonoPan: SET_PARAM: cmdSize=18 psize=4 vsize=2 param=0 value=1 (vsize=2)
-MonoPan: SET_PARAM: OK
-MonoPan: process 首次调用: frames=1920 channels=2 format=0x5 enabled=1 mono=1 ...
+SET_CONFIG: HAL64 rate=48000 chMask=0x3 format=0x5 access(in=1 out=0)
+SET_PARAM: param=0 value=1 (vsize=2)
+SET_PARAM: OK
+enabled
+process 首次调用: frames=1920 channels=2 format=0x5 enabled=1 mono=1 ... inPlace=1
 ```
 
-**如果只有 `SET_PARAM` 没有 `process 首次调用`**，说明效果没进 AudioFlinger 的处理链
-——这是下一步要查的方向（HAL 的 effect chain 挂载 / `EFFECT_CMD_ENABLE` 是否真的转发到库）。
+关键判定：
 
-## 七、下一步建议
+| 现象 | 含义 |
+| --- | --- |
+| `format=0x5` | 布局解析正确（若看到 `0xbb80` 就是 64 字节布局错位） |
+| 有 `enabled` 且 `enabled=1` | `EFFECT_CMD_ENABLE` 到达了库 |
+| 有 `process 首次调用` | 效果真的进了处理链 |
+| 有 `process` 但 `format` 匹配不到分支 | 会打 `未匹配已知分支，按 float 兜底处理`，说明布局又变了 |
 
-按优先级：
+## 七、遗留事项
 
-1. **确认 `process` 是否被调用**（2.5 已加日志）。若没有：
-   - 检查 `EFFECT_CMD_ENABLE` 是否到达库（kmsg 里 `enabled` 那行）
-   - 看 dumpsys 里该 effect 在链中的位置与 `In/Out buffer` 是否正常
-2. 若 `process` 被调用但听感不对：
-   - 检查 `access`（ACCUMULATE 时 in-place 会叠加，可能需要改成 WRITE 语义）
-   - 检查 `SET_CONFIG` 的 format 是否被正确处理
-3. 合并功能在 AppVolume 那边的集成已移除，恢复时需要：
-   - 把 `cpp/` 接回 App 的源码树（或改成预编译 `.so` + 模块）
-   - 恢复 `SessionEffectEngine` 里的 MonoPan 路径
+1. **模块打包不完整**：`dist/*.zip` 缺 `META-INF/com/google/android/update-binary`，
+   Magisk App 无法直接刷入；`build_monopan.ps1` 也只编 `.so`、不打包。
+   目前靠直接替换 `/data/adb/modules/monopan_effect/` 下的文件生效
+2. **`customize.sh` 与 README 描述不符**：脚本只做 `chmod/chcon`，
+   不会"读设备原 XML 并注入"，XML 是 zip 里预置的静态文件
+3. **`post-fs-data.sh` 版本号**仍打印 `1.9`，应随版本更新
+4. **杜比已在 XML 层面移除**（`dap`/`dvl`/`gamedap` 成对注释，主 XML 与 `sku_taro` 各 17 行），
+   原文件备份为同目录 `audio_effects.xml.bak`
+5. **AppVolume 主干已无 MonoPan 集成**，平板上用的是 `dist/apk/AppVolume-1.9.4-panrestore.apk`；
+   要恢复集成需接回 `SessionEffectEngine` 的 MonoPan 路径
    - **注意**：声道位置应由 DP 负责，MonoPan 只管合并（避免再次出现
      「新功能把旧功能当抵押」的回归）
 
@@ -139,3 +153,5 @@ MonoPan: process 首次调用: frames=1920 channels=2 format=0x5 enabled=1 mono=
 
 - 2026-12-02：从 AppVolume 拆出并搁置
 - 期间共迭代 1.0 → 2.5，解决注册/创建/参数三层问题，卡在「process 是否真正生效」
+- 2026-12-05：**合并声道真正生效（库 2.6）**。根因是 `SET_CONFIG` 的 64 字节 HAL 布局，
+  详见 `docs/MonoPan-2.6-合并声道修复.md`

@@ -60,7 +60,39 @@ void logLine(const char *fmt, ...) {
     }
 }
 
+/**
+ * 把一段内存按十六进制逐字节打出来。
+ *
+ * 为什么要这个：这台 HAL 传下来的 `EFFECT_CMD_SET_CONFIG` 按 AOSP 的
+ * `effect_config_t` 解析时字段全部错位（rate=0、format 读出 48000 这种荒谬值），
+ * 说明实际布局与头文件定义不一致。光看解析后的值永远猜不出真实布局，
+ * 必须看原始字节才能定位偏移。
+ */
+void logHex(const char *tag, const void *data, size_t len) {
+    const uint8_t *p = static_cast<const uint8_t *>(data);
+    char buf[512];
+    int n = snprintf(buf, sizeof(buf), "%s len=%zu:", tag, len);
+    const size_t kMax = 64;  // 这台 HAL 的 SET_CONFIG 是 64 字节，全部打出来
+    for (size_t i = 0; i < len && i < kMax && n < (int) sizeof(buf) - 4; ++i) {
+        n += snprintf(buf + n, sizeof(buf) - n, " %02x", p[i]);
+    }
+    logLine("%s", buf);
+}
+
 constexpr float kSilenceMb = -6000.0f;
+
+/**
+ * 这台 HAL 的 `EFFECT_CMD_SET_CONFIG` 实际发 64 字节（AOSP 的 effect_config_t 只有 32）。
+ * 布局见 SET_CONFIG 分支里的说明。
+ */
+constexpr uint32_t kHalConfigSize = 64;
+
+/** 从任意字节偏移读一个小端 uint32，memcpy 规避未对齐访问。 */
+inline uint32_t readU32At(const uint8_t *p) {
+    uint32_t v = 0;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
 
 const effect_uuid_t kMonoPanUuid = {
     0x9a1b2c3d, 0x1234, 0x5678, 0x9abc,
@@ -79,6 +111,8 @@ struct MonoPanContext {
     // 只在第一次 process 时打一条日志：确认效果真的进了处理链，
     // 以及 HAL 实际给的格式/通道/访问模式（这些值决定了后面走哪个分支）
     bool processLogged = false;
+    // 格式无法识别时只提示一次：否则每帧都打会把日志刷爆
+    bool badFormatLogged = false;
 };
 
 inline float mbToLinear(int32_t mb) {
@@ -293,8 +327,17 @@ int32_t monoPanProcess(effect_handle_t self, audio_buffer_t *inBuffer, audio_buf
             return 0;
         }
         default:
-            // 未知格式不处理，直接把输入留在缓冲区里，绝不产出噪声
-            return 0;
+            // 走到这里说明 SET_CONFIG 给出的 format 不在已知集合内（正常情况应命中
+            // 上面的 float/s16/s32 分支）。这台 HAL 的格式在实测布局里能正确读出，
+            // 所以这里只是最后一道保护：绝不产出噪声，但留下证据。
+            // 按 float 兜底——本机 dumpsys 里该 effect 的 data 就是 float。
+            if (!ctx->badFormatLogged) {
+                ctx->badFormatLogged = true;
+                logLine("process: format=%#x 未匹配已知分支，按 float 兜底处理",
+                        ctx->config.inputCfg.format);
+            }
+            return processFloat(inBuffer->f32, out->f32, frames, ctx->channelCount,
+                                ctx->mono, gl, gr, accumulate);
     }
 }
 
@@ -316,13 +359,42 @@ int32_t monoPanCommand(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
                 logLine("SET_CONFIG: bad cmdSize=%u", cmdSize);
                 return -EINVAL;
             }
-            memcpy(&ctx->config, pCmdData, sizeof(effect_config_t));
+            logHex("SET_CONFIG raw", pCmdData, cmdSize);
+            if (cmdSize >= kHalConfigSize) {
+                // 这台 HAL（android.hardware.audio.service）发 64 字节，与 AOSP 的
+                // effect_config_t（32 字节、字段全是 uint32）布局不同。实测原始字节：
+                //   每份 32 字节，input 在前、output 在后，两份结构完全一致
+                //     +0 / +4   保留，恒 0
+                //     +8        samplingRate      （48000 → 80 bb 00 00）
+                //     +12       channels          （立体声 → 03 00 00 00）
+                //     +28       format            （1 字节枚举，05 = PCM_FLOAT）
+                //     +29       accessMode        （1 字节：input=01 READ，output=00 WRITE）
+                //
+                // 照 AOSP 定义 memcpy 会把采样率(48000=0xbb80)读进 format 字段，
+                // process 的 switch 匹配不到任何格式分支、静默 return 0 ——
+                // 这就是「效果已 Enabled 但听感毫无变化」的根因。
+                const uint8_t *raw = static_cast<const uint8_t *>(pCmdData);
+                const uint32_t out = kHalConfigSize / 2;  // 第二份（output）起点
+                ctx->config.inputCfg.samplingRate = readU32At(raw + 8);
+                ctx->config.inputCfg.channels = readU32At(raw + 12);
+                ctx->config.inputCfg.format = raw[28];
+                ctx->config.inputCfg.accessMode = raw[29];
+                ctx->config.outputCfg.samplingRate = readU32At(raw + out + 8);
+                ctx->config.outputCfg.channels = readU32At(raw + out + 12);
+                ctx->config.outputCfg.format = raw[out + 28];
+                ctx->config.outputCfg.accessMode = raw[out + 29];
+                logLine("SET_CONFIG: HAL64 rate=%u chMask=%#x format=%#x access(in=%u out=%u)",
+                        ctx->config.inputCfg.samplingRate, ctx->config.inputCfg.channels,
+                        ctx->config.inputCfg.format, ctx->config.inputCfg.accessMode,
+                        ctx->config.outputCfg.accessMode);
+            } else {
+                // 其他设备若按 AOSP 的 32 字节布局传来，照原样解析
+                memcpy(&ctx->config, pCmdData, sizeof(effect_config_t));
+                logLine("SET_CONFIG: AOSP32 rate=%u chMask=%#x format=%#x access=%u",
+                        ctx->config.inputCfg.samplingRate, ctx->config.inputCfg.channels,
+                        ctx->config.inputCfg.format, ctx->config.outputCfg.accessMode);
+            }
             ctx->channelCount = channelCountOf(ctx->config.inputCfg.channels);
-            // 打全参数：createEffect 之后如果音质/声道不对，一眼能看出 HAL 传了什么
-            logLine("SET_CONFIG: rate=%u channelsMask=%#x channels=%u format=%#x access=%u",
-                  ctx->config.inputCfg.samplingRate, ctx->config.inputCfg.channels,
-                  ctx->channelCount, ctx->config.inputCfg.format,
-                  ctx->config.outputCfg.accessMode);
             if (replySize != nullptr && pReplyData != nullptr &&
                 *replySize >= sizeof(int32_t)) {
                 *reinterpret_cast<int32_t *>(pReplyData) = 0;
@@ -431,12 +503,20 @@ int32_t monoPanCommand(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
             return 0;
         }
 
+        case EFFECT_CMD_OFFLOAD:
+            // 这个效果必须拿到 PCM 才能做 (L+R)/2 合并，offload 通路里 process
+            // 根本不会被调用。以前和下面那组一起 return 0，等于向 AudioFlinger
+            // 声明「我支持 offload」，会让效果被排到 bypass 链上。
+            // 明确拒绝：应答需要 audio_offload_info_t，我们填不出来，按 AOSP 约定
+            // 不支持就返回 -EINVAL。
+            logLine("OFFLOAD: 不支持，返回 -EINVAL");
+            return -EINVAL;
+
         case EFFECT_CMD_SET_DEVICE:
         case EFFECT_CMD_SET_VOLUME:
         case EFFECT_CMD_SET_AUDIO_MODE:
         case EFFECT_CMD_SET_CONFIG_REVERSE:
         case EFFECT_CMD_SET_INPUT_DEVICE:
-        case EFFECT_CMD_OFFLOAD:
         case EFFECT_CMD_SET_AUDIO_SOURCE:
             // 这些对本效果没有意义，返回 0 让 AudioFlinger 继续走
             return 0;
