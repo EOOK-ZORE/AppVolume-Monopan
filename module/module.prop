@@ -1,6 +1,6 @@
 id=monopan_effect
-name=MonoPan Effect (2.5)
-version=2.5
-versionCode=16
-author=DSH
-description=MonoPan 2.5：新增 process 首次调用日志（确认效果是否真的进了处理链），SET_PARAM 兼容 int/short 两种 value
+name=MonoPan Effect (2.6)
+version=2.6
+versionCode=17
+author=EOOK-ZORE
+description=合并声道真正生效：修正 SET_CONFIG 的 64 字节 HAL 布局；EFFECT_CMD_OFFLOAD 返回 -EINVAL；移除杜比 DAP 干扰

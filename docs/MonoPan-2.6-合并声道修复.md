@@ -49,7 +49,7 @@
 ```
 Library monopan
   path: /vendor/lib/soundfx/libmonopan.so
-  MonoPan / DSH / AppVolume
+  MonoPan / EOOK-ZORE
     UUID: 9a1b2c3d-1234-5678-9abc-def011223344
     apiVersion: 00020000
     flags: 00000008

@@ -249,7 +249,7 @@ const effect_descriptor_t kDescriptor = {
     0,
     0,
     "MonoPan",
-    "DSH / AppVolume",
+    "EOOK-ZORE",
 };
 
 int32_t monoPanProcess(effect_handle_t self, audio_buffer_t *inBuffer, audio_buffer_t *outBuffer) {
@@ -589,7 +589,7 @@ audio_effect_library_t AUDIO_EFFECT_LIBRARY_INFO_SYM = {
     AUDIO_EFFECT_LIBRARY_TAG,
     MONOPAN_LIB_API_VERSION,
     "MonoPan",
-    "DSH / AppVolume",
+    "EOOK-ZORE",
     monoPanCreate,
     monoPanRelease,
     monoPanLibGetDescriptor,

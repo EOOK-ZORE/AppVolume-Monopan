@@ -141,7 +141,7 @@ MonoPan: SET_PARAM: OK
 你给的完整自检输出里，我注意到一个以前没注意的细节：
 
 ```
-· MonoPan MonoPan / DSH / AppVolume
+· MonoPan MonoPan / EOOK-ZORE
     api=读不到 flags=读不到
 ```
 

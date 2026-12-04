@@ -12,7 +12,7 @@
 | --- | --- |
 | `dist/MonoPanEffect-1.1-v2.zip` | 库声明 **API 2.0**（之前所有版本都是这个值） |
 | `dist/MonoPanEffect-1.1-v3.zip` | 库声明 **API 3.0**（部分 Android 13+ 定制 HAL 要求） |
-| `dist/hal-diag.sh` | 一次性取证脚本，输出 `/sdcard/Download/DSH-Go/hal-diag.txt` |
+| `dist/hal-diag.sh` | 一次性取证脚本，输出 `/sdcard/Download/MonoPan-Go/hal-diag.txt` |
 
 两个模块的差别只有 `.so` 里 `AELI.version` 与 `descriptor.apiVersion` 两个字段（已用脚本逐字节核验）：
 
@@ -145,11 +145,11 @@ AOSP 的解析器是 `libxml2` + 命名空间校验（`xmlNs`）。我们只插�
 **请把这四个文件拷到电脑**（手机端）：
 
 ```sh
-su -c 'mkdir -p /sdcard/Download/DSH-Go/hal && cp /vendor/lib/libeffects.so /vendor/lib/libeffectsconfig.so /vendor/lib/hw/android.hardware.audio.effect@6.0-impl.so /vendor/lib/hw/audio.primary.kona.so /sdcard/Download/DSH-Go/hal/'
+su -c 'mkdir -p /sdcard/Download/MonoPan-Go/hal && cp /vendor/lib/libeffects.so /vendor/lib/libeffectsconfig.so /vendor/lib/hw/android.hardware.audio.effect@6.0-impl.so /vendor/lib/hw/audio.primary.kona.so /sdcard/Download/MonoPan-Go/hal/'
 ```
 
-然后电脑端 `adb pull /sdcard/Download/DSH-Go/hal`（或文件管理器拷出来），放到
-`F:\projects\dsh\appvolume\.tmp\hal\`，我就能做任务 A/B：
+然后电脑端 `adb pull /sdcard/Download/MonoPan-Go/hal`（或文件管理器拷出来），放到
+`<workspace>\appvolume\.tmp\hal\`，我就能做任务 A/B：
 
 1. `libeffectsconfig.so`：还原路径拼接与 `EFFECT_LIBRARY_API_VERSION_CURRENT` 的实际值
    （直接读常量就能确认 ⑤ 的 expected 到底是 2.0 还是 3.0）

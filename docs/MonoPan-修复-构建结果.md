@@ -99,7 +99,7 @@ su -c 'dumpsys media.audio_flinger | grep -A6 -i monop'
 ```
  Library monopan
   path: libmonopan.so
-  MonoPan / DSH
+  MonoPan / EOOK-ZORE
     UUID: 9a1b2c3d-1234-5678-9abc-def011223344
 ```
 
