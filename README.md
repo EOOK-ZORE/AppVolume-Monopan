@@ -31,6 +31,26 @@ App ──AudioEffect──► AudioFlinger ──► libmonopan.so(process) ─
 
 合并逻辑本身只有一行——`(l + r) * 0.5f`，难点在系统集成层，见 [踩坑记录](#踩坑记录)。
 
+## 关于杜比音效
+
+本模块会**禁用系统自带的杜比音效（Dolby Atmos）**：
+
+- `audio_effects.xml` 中 `dap` / `dvl` / `gamedap` 的注册被成对注释（主配置与 `sku_taro` 各 17 行）
+- `com.dolby.daxservice` 与 `com.dolby.dolbyvisionservice` 通过 `pm disable-user` 停用
+
+**原因**：本机实测杜比 DAP 与 MonoPan 共存时状态不稳定——
+
+- 扬声器模式下杜比由 ROM 强制启用且无法关闭
+- DAP 句柄时有时无（`AudioFlinger: Dolby Effect is NULL`）
+- `vendor.dolby.dap.param.tee` 参数读不到，DAP 空跑
+- 有线耳机与蓝牙场景下同样无法可靠控制
+
+这些会干扰合并声道的挂载与参数下发，因此默认移除。
+
+**影响**：扬声器、有线耳机、蓝牙场景均不再有杜比音效，输出为设备原始音质。
+
+如确需恢复杜比，取消 XML 中的注释、重新启用 `com.dolby.daxservice` 后重启即可，但可能重新引入上述不稳定。
+
 ## 使用要求
 
 - Android 10+（minSdk 29）
