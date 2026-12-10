@@ -97,7 +97,11 @@ SELinux 使用 `system_lib_file`（`customize.sh` 中处理）。
 需要 Android NDK（默认 `F:\Android\sdk\ndk\27.0.12077973`，可用 `-Ndk` 覆盖）：
 
 ```powershell
+# 默认构建（Release：仅保留关键状态与错误日志）
 powershell -ExecutionPolicy Bypass -File cpp/build_monopan.ps1
+
+# 调试构建（开启 SET_CONFIG 原始十六进制转储、SET_PARAM 逐字段日志与 /dev/kmsg 写入）
+powershell -ExecutionPolicy Bypass -File cpp/build_monopan.ps1 -DebugLog
 ```
 
 产物：
@@ -123,15 +127,15 @@ su -c 'dumpsys media.audio_flinger | grep -B2 -A8 -i monop'
 adb logcat -s MonoPanEffect
 ```
 
-期望输出：
+期望输出（默认 Release 构建）：
 
 ```
 SET_CONFIG: HAL64 rate=48000 chMask=0x3 format=0x5 access(in=1 out=0)
-SET_PARAM: param=0 value=1 (vsize=2)
-SET_PARAM: OK
 enabled
 process 首次调用: frames=1920 channels=2 format=0x5 enabled=1 mono=1 ... inPlace=1
 ```
+
+> 如需排查新设备并查看 `SET_CONFIG` 原始 64 字节 hex dump、`SET_PARAM` 逐字段日志或 `/dev/kmsg` 留痕，请使用 `-DebugLog` 重新编译。
 
 | 现象 | 含义 |
 | --- | --- |

@@ -8,11 +8,8 @@ for f in system/lib/soundfx/libmonopan.so system/lib64/soundfx/libmonopan.so \
   chcon u:object_r:system_lib_file:s0 "$MODPATH/$f" 2>/dev/null || \
   chcon u:object_r:vendor_file:s0 "$MODPATH/$f" 2>/dev/null || true
 done
-find "$MODPATH/system" -type f \( -name "audio_effects.xml" -o -name "audio_effects.conf" \) | while read f; do
+find "$MODPATH/system" -type f -name "audio_effects.xml" | while read f; do
   chmod 644 "$f"
-  case "$f" in
-    *"/system/system/"*) chcon u:object_r:system_file:s0 "$f" 2>/dev/null || true ;;
-    *) chcon u:object_r:vendor_configs_file:s0 "$f" 2>/dev/null || true ;;
-  esac
+  chcon u:object_r:vendor_configs_file:s0 "$f" 2>/dev/null || true
 done
 ui_print "- MonoPan 2.6：合并声道生效（64 字节 SET_CONFIG 布局）"

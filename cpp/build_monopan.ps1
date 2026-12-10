@@ -4,8 +4,8 @@
 #   powershell -ExecutionPolicy Bypass -File build_monopan.ps1
 #
 # 产物：
-#   <repo>/dist/monopan/arm64-v8a/libmonopan.so
-#   <repo>/dist/monopan/armeabi-v7a/libmonopan.so
+#   <repo>/dist/build/arm64-v8a/libmonopan.so
+#   <repo>/dist/build/armeabi-v7a/libmonopan.so
 #
 # 为什么要两份：这台机器的 `android.hardware.audio.service`（audio HAL）是 **32 位**进程，
 # 只搜索 `/vendor/lib/soundfx/`；设备若跑 64 位 HAL 才用 `/vendor/lib64/soundfx/`。
@@ -24,7 +24,8 @@ param(
     [ValidateSet('2', '3')]
     [string]$LibApi = '3',
     [ValidateSet('2', '3')]
-    [string]$DescApi = '2'
+    [string]$DescApi = '2',
+    [switch]$DebugLog
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,6 +40,9 @@ $defines = @(
     "-DMONOPAN_LIB_API_VERSION=$libVer",
     "-DMONOPAN_DESC_API_VERSION=$descVer"
 )
+if ($DebugLog) {
+    $defines += '-DMONOPAN_DEBUG'
+}
 
 foreach ($abi in $Abis) {
     $prefix = switch ($abi) {
@@ -70,7 +74,8 @@ foreach ($abi in $Abis) {
 
     & $clang @args
     if ($LASTEXITCODE -ne 0) { throw "$abi 编译失败（exit $LASTEXITCODE）" }
-    Write-Host "产物: $so ($((Get-Item $so).Length) 字节, AELI=$LibApi.x, desc=$DescApi.x, flags=0x8)"
+    $mode = if ($DebugLog) { 'debug' } else { 'release' }
+    Write-Host "产物: $so ($((Get-Item $so).Length) 字节, $mode, AELI=$LibApi.x, desc=$DescApi.x, flags=0x8)"
 
     # 核对架构与依赖，避免又混进 libc++_shared 或编错位数
     $readelf = Join-Path $llvmBin 'llvm-readelf.exe'

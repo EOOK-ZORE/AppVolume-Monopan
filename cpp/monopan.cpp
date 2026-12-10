@@ -16,12 +16,14 @@
 #define LOG_TAG "MonoPanEffect"
 
 #include <errno.h>
+#ifdef MONOPAN_DEBUG
 #include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
 
 // NDK 里没有平台的 log/log.h，用公开的 android/log.h
 #include <android/log.h>
@@ -32,12 +34,8 @@
 namespace {
 
 /**
- * 双通道日志。
- *
- * 为什么不能只用 logcat：实测这台联想 ROM 上，HAL 进程（
- * `/vendor/bin/hw/android.hardware.audio.service`）打的 I 级日志在 `logcat -d`
- * 里一条都看不到，但库确实被加载、实例也确实创建成功了。所以改用 E 级，
- * 并额外写一份到 `/dev/kmsg`（内核日志），哪条通路被过滤都能留痕。
+ * 关键状态日志（E 级）：HAL 进程的 I 级 logcat 在部分 ROM 上会被过滤。
+ * 开启 MONOPAN_DEBUG 时额外同步写入 /dev/kmsg，便于排查新设备。
  */
 void logLine(const char *fmt, ...) {
     char buf[512];
@@ -48,6 +46,7 @@ void logLine(const char *fmt, ...) {
 
     __android_log_print(ANDROID_LOG_ERROR, "MonoPanEffect", "%s", buf);
 
+#ifdef MONOPAN_DEBUG
     int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
     if (fd >= 0) {
         char line[600];
@@ -58,26 +57,26 @@ void logLine(const char *fmt, ...) {
         }
         close(fd);
     }
+#endif
 }
 
-/**
- * 把一段内存按十六进制逐字节打出来。
- *
- * 为什么要这个：这台 HAL 传下来的 `EFFECT_CMD_SET_CONFIG` 按 AOSP 的
- * `effect_config_t` 解析时字段全部错位（rate=0、format 读出 48000 这种荒谬值），
- * 说明实际布局与头文件定义不一致。光看解析后的值永远猜不出真实布局，
- * 必须看原始字节才能定位偏移。
- */
+#ifdef MONOPAN_DEBUG
+#define logDebug(...) logLine(__VA_ARGS__)
+
 void logHex(const char *tag, const void *data, size_t len) {
     const uint8_t *p = static_cast<const uint8_t *>(data);
     char buf[512];
     int n = snprintf(buf, sizeof(buf), "%s len=%zu:", tag, len);
-    const size_t kMax = 64;  // 这台 HAL 的 SET_CONFIG 是 64 字节，全部打出来
+    const size_t kMax = 64;
     for (size_t i = 0; i < len && i < kMax && n < (int) sizeof(buf) - 4; ++i) {
         n += snprintf(buf + n, sizeof(buf) - n, " %02x", p[i]);
     }
     logLine("%s", buf);
 }
+#else
+#define logDebug(...) ((void) 0)
+#define logHex(tag, data, len) ((void) 0)
+#endif
 
 constexpr float kSilenceMb = -6000.0f;
 
@@ -142,18 +141,20 @@ inline uint32_t valueOffset(uint32_t psize) {
     return (psize + 3u) & ~3u;
 }
 
-int32_t processFloat(const float *src, float *dst, uint32_t frames, uint32_t channels,
-                     bool mono, float gl, float gr, bool accumulate) {
+inline void replyOk(uint32_t *replySize, void *pReplyData) {
+    if (replySize != nullptr && pReplyData != nullptr && *replySize >= sizeof(int32_t)) {
+        *reinterpret_cast<int32_t *>(pReplyData) = 0;
+    }
+}
+
+template <typename Sample, typename LoadFn, typename StoreFn>
+int32_t processPcm(const Sample *src, Sample *dst, uint32_t frames, uint32_t channels,
+                   bool mono, float gl, float gr, bool accumulate,
+                   LoadFn load, StoreFn store) {
     const bool stereo = channels >= 2;
     for (uint32_t i = 0; i < frames; ++i) {
-        float l;
-        float r;
-        if (stereo) {
-            l = src[2 * i];
-            r = src[2 * i + 1];
-        } else {
-            l = r = src[i];
-        }
+        float l = stereo ? load(src[2 * i]) : load(src[i]);
+        float r = stereo ? load(src[2 * i + 1]) : l;
         if (mono) {
             const float m = (l + r) * 0.5f;
             l = m;
@@ -162,65 +163,21 @@ int32_t processFloat(const float *src, float *dst, uint32_t frames, uint32_t cha
         if (stereo) {
             const float outL = clampUnit(l * gl);
             const float outR = clampUnit(r * gr);
-            if (accumulate) {
-                dst[2 * i] = clampUnit(dst[2 * i] + outL);
-                dst[2 * i + 1] = clampUnit(dst[2 * i + 1] + outR);
-            } else {
-                dst[2 * i] = outL;
-                dst[2 * i + 1] = outR;
-            }
+            dst[2 * i] = store(accumulate ? clampUnit(load(dst[2 * i]) + outL) : outL);
+            dst[2 * i + 1] = store(accumulate ? clampUnit(load(dst[2 * i + 1]) + outR) : outR);
         } else {
             const float outM = clampUnit(l * gl);
-            if (accumulate) {
-                dst[i] = clampUnit(dst[i] + outM);
-            } else {
-                dst[i] = outM;
-            }
+            dst[i] = store(accumulate ? clampUnit(load(dst[i]) + outM) : outM);
         }
     }
     return 0;
 }
 
-int32_t processS16(const int16_t *src, int16_t *dst, uint32_t frames, uint32_t channels,
-                   bool mono, float gl, float gr, bool accumulate) {
-    const bool stereo = channels >= 2;
-    for (uint32_t i = 0; i < frames; ++i) {
-        float l;
-        float r;
-        if (stereo) {
-            l = src[2 * i] / 32768.0f;
-            r = src[2 * i + 1] / 32768.0f;
-        } else {
-            l = r = src[i] / 32768.0f;
-        }
-        if (mono) {
-            const float m = (l + r) * 0.5f;
-            l = m;
-            r = m;
-        }
-        if (stereo) {
-            const int32_t outL = static_cast<int32_t>(l * gl * 32767.0f);
-            const int32_t outR = static_cast<int32_t>(r * gr * 32767.0f);
-            if (accumulate) {
-                dst[2 * i] = static_cast<int16_t>(
-                    dst[2 * i] + (outL > 32767 ? 32767 : (outL < -32768 ? -32768 : outL)));
-                dst[2 * i + 1] = static_cast<int16_t>(
-                    dst[2 * i + 1] + (outR > 32767 ? 32767 : (outR < -32768 ? -32768 : outR)));
-            } else {
-                dst[2 * i] = static_cast<int16_t>(outL);
-                dst[2 * i + 1] = static_cast<int16_t>(outR);
-            }
-        } else {
-            const int32_t outM = static_cast<int32_t>(l * gl * 32767.0f);
-            if (accumulate) {
-                dst[i] = static_cast<int16_t>(
-                    dst[i] + (outM > 32767 ? 32767 : (outM < -32768 ? -32768 : outM)));
-            } else {
-                dst[i] = static_cast<int16_t>(outM);
-            }
-        }
-    }
-    return 0;
+int32_t processFloat(const float *src, float *dst, uint32_t frames, uint32_t channels,
+                     bool mono, float gl, float gr, bool accumulate) {
+    return processPcm(src, dst, frames, channels, mono, gl, gr, accumulate,
+                      [](float v) { return v; },
+                      [](float v) { return v; });
 }
 
 /* ---------------- 控制接口实现 ---------------- */
@@ -284,48 +241,15 @@ int32_t monoPanProcess(effect_handle_t self, audio_buffer_t *inBuffer, audio_buf
             return processFloat(inBuffer->f32, out->f32, frames, ctx->channelCount,
                                 ctx->mono, gl, gr, accumulate);
         case AUDIO_FORMAT_PCM_16_BIT:
-            return processS16(inBuffer->s16, out->s16, frames, ctx->channelCount,
-                              ctx->mono, gl, gr, accumulate);
-        case AUDIO_FORMAT_PCM_32_BIT: {
-            // 32 位整型先折到 float 再写回，避免不同设备的定点缩放差异
-            const int32_t *src = inBuffer->s32;
-            int32_t *dst = out->s32;
-            const bool stereo = ctx->channelCount >= 2;
-            for (uint32_t i = 0; i < frames; ++i) {
-                float l;
-                float r;
-                if (stereo) {
-                    l = static_cast<float>(src[2 * i]) / 2147483648.0f;
-                    r = static_cast<float>(src[2 * i + 1]) / 2147483648.0f;
-                } else {
-                    l = r = static_cast<float>(src[i]) / 2147483648.0f;
-                }
-                if (ctx->mono) {
-                    const float m = (l + r) * 0.5f;
-                    l = m;
-                    r = m;
-                }
-                if (stereo) {
-                    const int32_t outL = static_cast<int32_t>(clampUnit(l * gl) * 2147483520.0f);
-                    const int32_t outR = static_cast<int32_t>(clampUnit(r * gr) * 2147483520.0f);
-                    if (accumulate) {
-                        dst[2 * i] += outL;
-                        dst[2 * i + 1] += outR;
-                    } else {
-                        dst[2 * i] = outL;
-                        dst[2 * i + 1] = outR;
-                    }
-                } else {
-                    const int32_t outM = static_cast<int32_t>(clampUnit(l * gl) * 2147483520.0f);
-                    if (accumulate) {
-                        dst[i] += outM;
-                    } else {
-                        dst[i] = outM;
-                    }
-                }
-            }
-            return 0;
-        }
+            return processPcm(inBuffer->s16, out->s16, frames, ctx->channelCount,
+                              ctx->mono, gl, gr, accumulate,
+                              [](int16_t v) { return v / 32768.0f; },
+                              [](float v) { return static_cast<int16_t>(v * 32767.0f); });
+        case AUDIO_FORMAT_PCM_32_BIT:
+            return processPcm(inBuffer->s32, out->s32, frames, ctx->channelCount,
+                              ctx->mono, gl, gr, accumulate,
+                              [](int32_t v) { return static_cast<float>(v) / 2147483648.0f; },
+                              [](float v) { return static_cast<int32_t>(v * 2147483520.0f); });
         default:
             // 走到这里说明 SET_CONFIG 给出的 format 不在已知集合内（正常情况应命中
             // 上面的 float/s16/s32 分支）。这台 HAL 的格式在实测布局里能正确读出，
@@ -348,10 +272,7 @@ int32_t monoPanCommand(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
 
     switch (cmdCode) {
         case EFFECT_CMD_INIT:
-            if (replySize != nullptr && pReplyData != nullptr &&
-                *replySize >= sizeof(int32_t)) {
-                *reinterpret_cast<int32_t *>(pReplyData) = 0;
-            }
+            replyOk(replySize, pReplyData);
             return 0;
 
         case EFFECT_CMD_SET_CONFIG: {
@@ -395,10 +316,7 @@ int32_t monoPanCommand(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
                         ctx->config.inputCfg.format, ctx->config.outputCfg.accessMode);
             }
             ctx->channelCount = channelCountOf(ctx->config.inputCfg.channels);
-            if (replySize != nullptr && pReplyData != nullptr &&
-                *replySize >= sizeof(int32_t)) {
-                *reinterpret_cast<int32_t *>(pReplyData) = 0;
-            }
+            replyOk(replySize, pReplyData);
             return 0;
         }
 
@@ -416,31 +334,23 @@ int32_t monoPanCommand(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
         case EFFECT_CMD_ENABLE:
             ctx->enabled = true;
             logLine("enabled");
-            if (replySize != nullptr && pReplyData != nullptr &&
-                *replySize >= sizeof(int32_t)) {
-                *reinterpret_cast<int32_t *>(pReplyData) = 0;
-            }
+            replyOk(replySize, pReplyData);
             return 0;
 
         case EFFECT_CMD_DISABLE:
             ctx->enabled = false;
-            if (replySize != nullptr && pReplyData != nullptr &&
-                *replySize >= sizeof(int32_t)) {
-                *reinterpret_cast<int32_t *>(pReplyData) = 0;
-            }
+            replyOk(replySize, pReplyData);
             return 0;
 
         case EFFECT_CMD_SET_PARAM: {
-            // 全参数落日志：cmdSize / psize / vsize 三者对不上时，就是 App 与库的
-            // effect_param_t 布局不一致；把原始值打出来才能一次定位
-            logLine("SET_PARAM: cmdSize=%u", cmdSize);
+            logDebug("SET_PARAM: cmdSize=%u", cmdSize);
             if (pCmdData == nullptr || cmdSize < sizeof(effect_param_t)) {
                 logLine("SET_PARAM: 数据太短 (cmdSize=%u needs %zu)", cmdSize,
                         sizeof(effect_param_t));
                 return -EINVAL;
             }
             const effect_param_t *p = static_cast<const effect_param_t *>(pCmdData);
-            logLine("SET_PARAM: status=%d psize=%u vsize=%u", p->status, p->psize, p->vsize);
+            logDebug("SET_PARAM: status=%d psize=%u vsize=%u", p->status, p->psize, p->vsize);
             if (p->psize < sizeof(int32_t) || p->vsize < sizeof(int16_t)) {
                 logLine("SET_PARAM: psize/vsize 不足");
                 return -EINVAL;
@@ -455,7 +365,7 @@ int32_t monoPanCommand(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
             } else {
                 value = *reinterpret_cast<const int16_t *>(p->data + valueOffset(p->psize));
             }
-            logLine("SET_PARAM: param=%d value=%d (vsize=%u)", param, value, p->vsize);
+            logDebug("SET_PARAM: param=%d value=%d (vsize=%u)", param, value, p->vsize);
             switch (param) {
                 case 0:
                     ctx->mono = (value != 0);
@@ -470,11 +380,8 @@ int32_t monoPanCommand(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
                     logLine("SET_PARAM: 未知 param=%d，返回 -EINVAL", param);
                     return -EINVAL;
             }
-            if (replySize != nullptr && pReplyData != nullptr &&
-                *replySize >= sizeof(int32_t)) {
-                *reinterpret_cast<int32_t *>(pReplyData) = 0;
-            }
-            logLine("SET_PARAM: OK");
+            replyOk(replySize, pReplyData);
+            logDebug("SET_PARAM: OK");
             return 0;
         }
 
@@ -557,11 +464,6 @@ int32_t monoPanCreate(const effect_uuid_t *uuid, int32_t sessionId, int32_t ioId
         return -ENOMEM;
     }
     ctx->itfe = &kInterface;
-    ctx->enabled = false;
-    ctx->mono = false;
-    ctx->leftMb = 0;
-    ctx->rightMb = 0;
-    ctx->channelCount = 2;
     *pHandle = &ctx->itfe;
     logLine("create_effect: OK");
     return 0;
