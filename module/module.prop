@@ -1,6 +1,6 @@
 id=monopan_effect
-name=MonoPan Effect (2.6.1)
-version=2.6.1
+name=MonoPan Effect (1.0.0)
+version=1.0.0
 versionCode=18
 author=EOOK-ZORE
 description=自定义单声道合并音效：64 字节 HAL 布局适配、S16/S32 累加溢出修复、默认 Release 精简日志、移除杜比 DAP 干扰

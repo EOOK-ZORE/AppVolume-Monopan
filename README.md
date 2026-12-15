@@ -72,16 +72,16 @@ App ──AudioEffect──► AudioFlinger ──► libmonopan.so(process) ─
 
 | 文件 | 说明 |
 | --- | --- |
-| [`MonoPanEffect-2.6.1.zip`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/latest/download/MonoPanEffect-2.6.1.zip) | Magisk 模块：音效库（32/64 位）与 `audio_effects.xml` 配置 |
+| [`MonoPanEffect-1.0.0.zip`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/latest/download/MonoPanEffect-1.0.0.zip) | Magisk 模块：音效库（32/64 位）与 `audio_effects.xml` 配置 |
 | [`AppVolume-1.9.4-panrestore.apk`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/latest/download/AppVolume-1.9.4-panrestore.apk) | 配套 App：提供「合并声道」开关，负责把效果挂到目标会话 |
 
 模块负责音效本身，App 负责挂载与下发参数，**两者需要配合使用**。
 
-> 配套 App 基于上游 [AppVolume](https://github.com/TCBOMC/AppVolume) 1.9.4 定制（MIT），源码不在本仓库，仅提供编译产物作为配套组件；上游项目本身不含 MonoPan 代码路径。
+> **版本说明**：本仓库自 `v1.0.0` 起启用独立语义化版本（早期排查编号 `v2.6` 已归档，`1.0.0` 的 `versionCode=18` 可直接覆盖升级旧 `2.6`）。配套 App 基于上游 [AppVolume](https://github.com/TCBOMC/AppVolume) 1.9.4 定制（MIT），沿用上游版本号，源码不在本仓库；上游项目本身不含 MonoPan 代码路径。
 
 ## 安装
 
-1. 在 Magisk App 中刷入 `MonoPanEffect-2.6.1.zip`，重启设备
+1. 在 Magisk App 中刷入 `MonoPanEffect-1.0.0.zip`，重启设备
 2. 启动 Shizuku，安装配套 `AppVolume-1.9.4-panrestore.apk`（`versionCode 18`）并授予 Shizuku 权限
 3. 确认模块未处于禁用状态：`ls /data/adb/modules/monopan_effect/disable` 应不存在
 4. （可选）按「[关于杜比音效](#关于杜比音效)」停用 `com.dolby.daxservice`
