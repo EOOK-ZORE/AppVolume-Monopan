@@ -2,7 +2,7 @@
 
 Android **单声道合并音效**库。通过 Magisk 模块注入自定义 `AudioEffect`，把任意音频会话的立体声合并为单声道，并可独立控制左右声道增益——用于补足 AOSP 自带 `downmix` 只做「多声道 → 立体声」、对已是 2 声道的输入不做处理的缺口。
 
-![platform](https://img.shields.io/badge/platform-Android%2010%2B-green) ![license](https://img.shields.io/badge/license-MIT-blue)
+![release](https://img.shields.io/github/v/release/EOOK-ZORE/AppVolume-Monopan) ![platform](https://img.shields.io/badge/platform-Android%2010%2B-green) ![abi](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a-orange) ![license](https://img.shields.io/badge/license-MIT-blue)
 
 ## 功能
 
@@ -33,10 +33,14 @@ App ──AudioEffect──► AudioFlinger ──► libmonopan.so(process) ─
 
 ## 关于杜比音效
 
-本模块会**禁用系统自带的杜比音效（Dolby Atmos）**：
+本模块默认**移除系统自带杜比音效（Dolby Atmos）的音频效果注册**：
 
-- `audio_effects.xml` 中 `dap` / `dvl` / `gamedap` 的注册被成对注释（主配置与 `sku_taro` 各 17 行）
-- `com.dolby.daxservice` 与 `com.dolby.dolbyvisionservice` 通过 `pm disable-user` 停用
+- **模块自动处理**：`audio_effects.xml` 中 `dap` / `dvl` / `gamedap` 的注册已成对注释（主配置与 `sku_taro` 各 17 行）
+- **建议手动停用**（可选，避免系统服务反复尝试加载杜比效果）：
+  ```sh
+  su -c 'pm disable-user --user 0 com.dolby.daxservice'
+  su -c 'pm disable-user --user 0 com.dolby.dolbyvisionservice'
+  ```
 
 **原因**：本机实测杜比 DAP 与 MonoPan 共存时状态不稳定——
 
@@ -49,37 +53,38 @@ App ──AudioEffect──► AudioFlinger ──► libmonopan.so(process) ─
 
 **影响**：扬声器、有线耳机、蓝牙场景均不再有杜比音效，输出为设备原始音质。
 
-如确需恢复杜比，取消 XML 中的注释、重新启用 `com.dolby.daxservice` 后重启即可，但可能重新引入上述不稳定。
+**恢复杜比**：卸载模块（或在 XML 中取消注释），若此前手动停用过服务再执行 `su -c 'pm enable com.dolby.daxservice'` 并重启即可，但可能重新引入上述不稳定。
 
 ## 使用要求
 
 - Android 10+（minSdk 29）
 - Magisk（模块以 overlay 方式注入，可随时卸载回滚）
-- 配套 [AppVolume](#下载) 用于挂载与参数下发
+- [Shizuku](https://shizuku.rikka.app/)（供配套 App 读取目标音频会话 ID）
+- 配套 [AppVolume](#下载) 用于挂载效果与下发参数
 - 已验证设备：Lenovo TB-9707F（Android 13 / SDK 33，高通 taro，32 位 HIDL audio HAL）
 
 > 其他设备可能对 `AELI.version`（需 3.0）与 `descriptor.apiVersion`（需 2.0）有不同要求，
-> 可用 `build_monopan.ps1` 的 `-LibApi` / `-DescApi` 参数重新编译。
+> 可用 `build_monopan.ps1` 的 `-LibApi` / `-DescApi` 参数重新编译；`module/system/vendor/etc/audio_effects.xml` 也需按目标设备的原厂配置适配。
 
 ## 下载
 
+前往 [Releases](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/latest) 查看校验值与更新日志，或直接下载最新版组件：
+
 | 文件 | 说明 |
 | --- | --- |
-| [`MonoPanEffect-2.6.zip`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases) | Magisk 模块：音效库（32/64 位）与 `audio_effects.xml` 配置 |
-| [`AppVolume-1.9.4-panrestore.apk`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases) | 配套 App：提供「合并声道」开关，负责把效果挂到目标会话 |
+| [`MonoPanEffect-2.6.1.zip`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/latest/download/MonoPanEffect-2.6.1.zip) | Magisk 模块：音效库（32/64 位）与 `audio_effects.xml` 配置 |
+| [`AppVolume-1.9.4-panrestore.apk`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/latest/download/AppVolume-1.9.4-panrestore.apk) | 配套 App：提供「合并声道」开关，负责把效果挂到目标会话 |
 
 模块负责音效本身，App 负责挂载与下发参数，**两者需要配合使用**。
 
-### 关于配套 App
-
-配套 App 基于上游 [AppVolume](https://github.com/TCBOMC/AppVolume) 1.9.4 定制（MIT），
-源码不在本仓库，仅提供编译产物作为配套组件。上游项目本身不含 MonoPan 代码路径。
+> 配套 App 基于上游 [AppVolume](https://github.com/TCBOMC/AppVolume) 1.9.4 定制（MIT），源码不在本仓库，仅提供编译产物作为配套组件；上游项目本身不含 MonoPan 代码路径。
 
 ## 安装
 
-1. 在 Magisk App 中安装模块包，重启设备
-2. 安装配套 APK（覆盖安装，`versionCode 18`）
+1. 在 Magisk App 中刷入 `MonoPanEffect-2.6.1.zip`，重启设备
+2. 启动 Shizuku，安装配套 `AppVolume-1.9.4-panrestore.apk`（`versionCode 18`）并授予 Shizuku 权限
 3. 确认模块未处于禁用状态：`ls /data/adb/modules/monopan_effect/disable` 应不存在
+4. （可选）按「[关于杜比音效](#关于杜比音效)」停用 `com.dolby.daxservice`
 
 模块会把 `.so` 铺到四个位置（32/64 位 × `/system` `/vendor`）：
 
@@ -90,7 +95,9 @@ system/vendor/lib/soundfx/libmonopan.so
 system/vendor/lib64/soundfx/libmonopan.so
 ```
 
-SELinux 使用 `system_lib_file`（`customize.sh` 中处理）。
+SELinux 使用 `system_lib_file`（`customize.sh` 与 `post-fs-data.sh` 中处理）。
+
+**卸载 / 回滚**：在 Magisk App 中停用或卸载模块并重启即可完全还原系统原始音频配置。
 
 ## 构建
 
@@ -103,6 +110,8 @@ powershell -ExecutionPolicy Bypass -File cpp/build_monopan.ps1
 # 调试构建（开启 SET_CONFIG 原始十六进制转储、SET_PARAM 逐字段日志与 /dev/kmsg 写入）
 powershell -ExecutionPolicy Bypass -File cpp/build_monopan.ps1 -DebugLog
 ```
+
+常用参数：`-Ndk <路径>`、`-Api <级别>`（默认 `33`）、`-Abis arm64-v8a,armeabi-v7a`、`-LibApi 2|3`（默认 `3`）、`-DescApi 2|3`（默认 `2`）、`-DebugLog`。
 
 产物：
 
@@ -170,10 +179,11 @@ monopan/
 │   ├── monopan_api.h         自包含的 legacy AudioEffect ABI 定义
 │   └── build_monopan.ps1     双 ABI 编译脚本
 ├── module/                   Magisk 模块模板
+│   ├── META-INF/             Magisk 刷机脚本（update-binary / updater-script）
 │   ├── module.prop
 │   ├── customize.sh          安装时设置权限与 SELinux 上下文
 │   ├── post-fs-data.sh       开机再次修正权限
-│   └── system/               audio_effects.xml 与 .so 的挂载源
+│   └── system/               audio_effects.xml 配置（打包时合入两套 .so）
 ├── docs/                     排查记录与实现说明
 └── dist/                     构建产物（不进版本库）
 ```

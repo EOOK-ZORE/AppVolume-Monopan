@@ -1,6 +1,6 @@
 id=monopan_effect
-name=MonoPan Effect (2.6)
-version=2.6
-versionCode=17
+name=MonoPan Effect (2.6.1)
+version=2.6.1
+versionCode=18
 author=EOOK-ZORE
-description=合并声道真正生效：修正 SET_CONFIG 的 64 字节 HAL 布局；EFFECT_CMD_OFFLOAD 返回 -EINVAL；移除杜比 DAP 干扰
+description=自定义单声道合并音效：64 字节 HAL 布局适配、S16/S32 累加溢出修复、默认 Release 精简日志、移除杜比 DAP 干扰

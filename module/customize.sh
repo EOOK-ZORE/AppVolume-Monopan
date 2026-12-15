@@ -12,4 +12,4 @@ find "$MODPATH/system" -type f -name "audio_effects.xml" | while read f; do
   chmod 644 "$f"
   chcon u:object_r:vendor_configs_file:s0 "$f" 2>/dev/null || true
 done
-ui_print "- MonoPan 2.6：合并声道生效（64 字节 SET_CONFIG 布局）"
+ui_print "- MonoPan 2.6.1：合并声道与左右增益音效"

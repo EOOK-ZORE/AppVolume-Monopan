@@ -6,4 +6,4 @@ done
 for f in /vendor/etc/audio_effects.xml /vendor/etc/audio/sku_taro/audio_effects.xml; do
   [ -f "$f" ] && chcon u:object_r:vendor_configs_file:s0 "$f" 2>/dev/null
 done
-echo "MonoPan: boot 2.6" >> /dev/kmsg 2>/dev/null
+echo "MonoPan: boot 2.6.1" >> /dev/kmsg 2>/dev/null
