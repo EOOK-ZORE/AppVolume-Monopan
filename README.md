@@ -4,6 +4,14 @@ Android **单声道合并音效**库。通过 Magisk 模块注入自定义 `Audi
 
 ![release](https://img.shields.io/github/v/release/EOOK-ZORE/AppVolume-Monopan) ![platform](https://img.shields.io/badge/platform-Android%2010%2B-green) ![abi](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a-orange) ![license](https://img.shields.io/badge/license-MIT-blue)
 
+## 相关项目与版本选型
+
+| 使用场景 | 推荐项目 | 权限要求 |
+| --- | --- | --- |
+| 只需每应用音量与左右声道平衡 | [TCBOMC/AppVolume](https://github.com/TCBOMC/AppVolume)（上游官方版） | 免 Root，需 Shizuku |
+| 声道平衡失效，日志提示 `variant 1 not available` | [EOOK-ZORE/AppVolume](https://github.com/EOOK-ZORE/AppVolume)（同作者的 `variant 0` 适配版） | 免 Root，需 Shizuku |
+| 在系统音频链路中合并为单声道 `(L+R)/2` | [EOOK-ZORE/AppVolume-Monopan](#下载)（本仓库 Release 中的 Magisk 模块 + 配套 APK） | 需 Root、Magisk 和 Shizuku |
+
 ## 功能
 
 - **合并声道**：`(L+R)/2` 复制到两个声道，把只在单侧的内容送到两耳
@@ -77,7 +85,9 @@ App ──AudioEffect──► AudioFlinger ──► libmonopan.so(process) ─
 
 模块负责音效本身，App 负责挂载与下发参数，**两者需要配合使用**。
 
-> **版本说明**：本仓库自 `v1.0.0` 起启用独立语义化版本（早期排查编号 `v2.6` 已归档，`1.0.0` 的 `versionCode=18` 可直接覆盖升级旧 `2.6`）。配套 App 基于上游 [AppVolume](https://github.com/TCBOMC/AppVolume) 1.9.4 定制（MIT），沿用上游版本号，源码不在本仓库；上游项目本身不含 MonoPan 代码路径。
+> **模块版本**自 `v1.0.0` 起采用独立的语义化版本号（早期排查编号 `v2.6` 已归档，`1.0.0` 的 `versionCode=18` 可直接覆盖升级旧 `2.6`）。
+>
+> **配套 APK** 基于上游 [AppVolume](https://github.com/TCBOMC/AppVolume) `1.9.4` 定制（MIT），沿用上游版本号。上游项目本身不含 MonoPan 代码路径。**配套 APK 的源码不在本仓库，也不在 [EOOK-ZORE/AppVolume](https://github.com/EOOK-ZORE/AppVolume) 的 `v1.7.6-variant0` 适配版中。**
 
 ## 安装
 
