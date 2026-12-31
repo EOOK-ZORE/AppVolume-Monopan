@@ -3,7 +3,7 @@
 // 为什么不用 AOSP 头文件：NDK 只带 drivers/HAL 的一半，`hardware/audio_effect.h`
 // 与 `system/audio_effect.h` 都不在 NDK sysroot 里，而 AOSP 那套头文件互相 include
 // 了 audio.h / audio-base.h / HIDL 常量等一长串，拉进项目反而要维护整条依赖链。
-// 效果库在 ABI 上只依赖下面这些 POD 结构和常量，所以按 AOSP（Apache-2.0）原样摘录，
+// 效果库在 ABI 上只依赖下面这些 POD 结构和常量，所以按 AOSP（Apache-2.0）摘录，
 // 保证结构体布局与 AudioFlinger 侧一致即可。
 #ifndef MONOPAN_EFFECT_API_H
 #define MONOPAN_EFFECT_API_H
@@ -40,11 +40,15 @@ typedef struct effect_descriptor_s {
 
 /* ---------------- 参数与配置 ---------------- */
 
+/* 头部后跟 psize 字节的参数，按 32 位对齐，再跟 vsize 字节的值。
+ * C++17 没有柔性数组，按字节从 sizeof(effect_param_t) 处访问负载。 */
 typedef struct effect_param_s {
     int32_t status;
     uint32_t psize;
     uint32_t vsize;
-    char data[];   /* 先是 psize 字节 param，按 32 位对齐后是 vsize 字节 value */
+#ifndef __cplusplus
+    char data[];
+#endif
 } effect_param_t;
 
 /* EFFECT_CMD_SET_CONFIG 的配置块。format 是 audio_format_t，accessMode 是下面这个枚举。 */
@@ -53,18 +57,6 @@ typedef enum {
     EFFECT_BUFFER_ACCESS_READ = 1,
     EFFECT_BUFFER_ACCESS_ACCUMULATE = 2,
 } audio_buffer_access_mode_t;
-
-typedef struct buffer_config_s {
-    uint32_t samplingRate;
-    uint32_t channels;    /* audio_channel_mask_t */
-    uint32_t format;      /* audio_format_t */
-    uint32_t accessMode;  /* audio_buffer_access_mode_t */
-} buffer_config_t;
-
-typedef struct effect_config_s {
-    buffer_config_t inputCfg;
-    buffer_config_t outputCfg;
-} effect_config_t;
 
 typedef struct audio_buffer_s {
     size_t frameCount;
@@ -77,6 +69,45 @@ typedef struct audio_buffer_s {
     };
 } audio_buffer_t;
 
+typedef int32_t (*buffer_function_t)(void *cookie, audio_buffer_t *buffer);
+
+typedef struct buffer_provider_s {
+    buffer_function_t getBuffer;
+    buffer_function_t releaseBuffer;
+    void *cookie;
+} buffer_provider_t;
+
+/* 与 system/audio_effect.h 保持自然对齐，指针宽度由当前 HAL 进程决定。 */
+typedef struct buffer_config_s {
+    audio_buffer_t buffer;
+    uint32_t samplingRate;
+    uint32_t channels;    /* audio_channel_mask_t */
+    buffer_provider_t bufferProvider;
+    uint8_t format;
+    uint8_t accessMode;
+    uint16_t mask;        /* 有效配置字段位图 */
+} buffer_config_t;
+
+typedef struct effect_config_s {
+    buffer_config_t inputCfg;
+    buffer_config_t outputCfg;
+} effect_config_t;
+
+#ifdef __cplusplus
+static_assert(sizeof(void*) == 4 || sizeof(void*) == 8);
+static_assert(sizeof(effect_param_t) == 12);
+static_assert(sizeof(audio_buffer_t) == (sizeof(void*) == 4 ? 8 : 16));
+static_assert(sizeof(buffer_provider_t) == (sizeof(void*) == 4 ? 12 : 24));
+static_assert(sizeof(buffer_config_t) == (sizeof(void*) == 4 ? 32 : 56));
+static_assert(offsetof(buffer_config_t, samplingRate) == (sizeof(void*) == 4 ? 8 : 16));
+static_assert(offsetof(buffer_config_t, channels) == (sizeof(void*) == 4 ? 12 : 20));
+static_assert(offsetof(buffer_config_t, bufferProvider) == (sizeof(void*) == 4 ? 16 : 24));
+static_assert(offsetof(buffer_config_t, format) == (sizeof(void*) == 4 ? 28 : 48));
+static_assert(offsetof(buffer_config_t, accessMode) == (sizeof(void*) == 4 ? 29 : 49));
+static_assert(offsetof(buffer_config_t, mask) == (sizeof(void*) == 4 ? 30 : 50));
+static_assert(sizeof(effect_config_t) == (sizeof(void*) == 4 ? 64 : 112));
+#endif
+
 /* ---------------- 控制接口 ---------------- */
 
 struct effect_interface_s;
@@ -87,7 +118,13 @@ struct effect_interface_s {
     int32_t (*command)(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
                        void *pCmdData, uint32_t *replySize, void *pReplyData);
     int32_t (*get_descriptor)(effect_handle_t self, effect_descriptor_t *pDescriptor);
+    int32_t (*process_reverse)(effect_handle_t self, audio_buffer_t *inBuffer,
+                               audio_buffer_t *outBuffer);
 };
+
+#ifdef __cplusplus
+static_assert(offsetof(effect_interface_s, process_reverse) == 3 * sizeof(void*));
+#endif
 
 /* 命令码：顺序与 AOSP effect_command_e 完全一致（RESET 在 ENABLE 之前） */
 enum effect_command_e {
@@ -164,7 +201,9 @@ typedef struct audio_effect_library_s {
  *
  * 这台设备自带的 downmix 编译出来的 flags 正是 0x00000008（INSERT|INSERT_FIRST），
  * 照它取同一个值，兼容性最有保证。 */
+#ifndef MONOPAN_DESC_FLAGS
 #define MONOPAN_DESC_FLAGS ((uint32_t)0x00000008)
+#endif
 
 #define AUDIO_EFFECT_LIBRARY_INFO_SYM AELI
 

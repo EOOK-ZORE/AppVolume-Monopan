@@ -1,38 +1,38 @@
-// MonoPan —— AppVolume 自定义 AudioEffect 库。
-//
-// 为什么自己写：设备自带的 AOSP downmix 是「多声道 → 立体声」，对已经 2 声道的
-// 输入不做事，且 setParameter 会被拒（见 AppVolume-downmix排查-构建结果.md）。
-// 这里实现一个 insert effect，把 (L+R)/2 复制到两声道，再各自乘左右增益，
-// 一个效果同时完成「合并声道」和「声道位置」，不再依赖 DynamicsProcessing，
-// 也绕开了它的 variant 兼容问题。
+// MonoPan 是按会话挂载的 insert effect，负责 (L+R)/2 合并及可选左右增益。
+// 配套 App 中的「声道位置」仍由 DynamicsProcessing (DP) 负责。
 //
 // 参数（param 编号 / 含义）：
 //   0 = mono      0 关闭，1 开启（两耳输出 (L+R)/2）
 //   1 = leftMb    左声道增益，单位 0.01 dB；<= -6000 视为静音
 //   2 = rightMb   右声道增益，单位 0.01 dB
 //
-// 构建见同目录 build_monopan.ps1，产物 libmonopan.so 由 Magisk 模块放进
-// /vendor/lib64/soundfx/ 并在 audio_effects.xml 注册。
-#define LOG_TAG "MonoPanEffect"
-
+// build_monopan.ps1 将两套 ABI 打入 Magisk 模块。
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <limits>
+#include <mutex>
+#include <new>
+#include <type_traits>
 #include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include "monopan_api.h"
+
+#ifndef MONOPAN_HOST_TEST
 #ifdef MONOPAN_DEBUG
 #include <fcntl.h>
 #include <unistd.h>
 #endif
-#include <math.h>
 #include <stdarg.h>
-#include <stdio.h>
-#include <string.h>
-
-// NDK 里没有平台的 log/log.h，用公开的 android/log.h
 #include <android/log.h>
-#include <new>
-
-#include "monopan_api.h"
+#endif
 
 namespace {
 
+#ifdef MONOPAN_HOST_TEST
+void logLine(const char *, ...) {}
+#else
 /**
  * 关键状态日志（E 级）：HAL 进程的 I 级 logcat 在部分 ROM 上会被过滤。
  * 开启 MONOPAN_DEBUG 时额外同步写入 /dev/kmsg，便于排查新设备。
@@ -60,6 +60,8 @@ void logLine(const char *fmt, ...) {
 #endif
 }
 
+#endif
+
 #ifdef MONOPAN_DEBUG
 #define logDebug(...) logLine(__VA_ARGS__)
 
@@ -67,7 +69,7 @@ void logHex(const char *tag, const void *data, size_t len) {
     const uint8_t *p = static_cast<const uint8_t *>(data);
     char buf[512];
     int n = snprintf(buf, sizeof(buf), "%s len=%zu:", tag, len);
-    const size_t kMax = 64;
+    const size_t kMax = sizeof(effect_config_t);
     for (size_t i = 0; i < len && i < kMax && n < (int) sizeof(buf) - 4; ++i) {
         n += snprintf(buf + n, sizeof(buf) - n, " %02x", p[i]);
     }
@@ -78,106 +80,180 @@ void logHex(const char *tag, const void *data, size_t len) {
 #define logHex(tag, data, len) ((void) 0)
 #endif
 
-constexpr float kSilenceMb = -6000.0f;
-
-/**
- * 这台 HAL 的 `EFFECT_CMD_SET_CONFIG` 实际发 64 字节（AOSP 的 effect_config_t 只有 32）。
- * 布局见 SET_CONFIG 分支里的说明。
- */
-constexpr uint32_t kHalConfigSize = 64;
-
-/** 从任意字节偏移读一个小端 uint32，memcpy 规避未对齐访问。 */
-inline uint32_t readU32At(const uint8_t *p) {
-    uint32_t v = 0;
-    memcpy(&v, p, sizeof(v));
-    return v;
-}
-
 const effect_uuid_t kMonoPanUuid = {
     0x9a1b2c3d, 0x1234, 0x5678, 0x9abc,
     { 0xde, 0xf0, 0x11, 0x22, 0x33, 0x44 }
 };
 
-struct MonoPanContext {
-    // 必须是第一个成员：release_effect 拿到的 handle 就是它的地址
-    const effect_interface_s *itfe = nullptr;
-    effect_config_t config = {};
-    bool enabled = false;
-    bool mono = false;
-    int32_t leftMb = 0;
-    int32_t rightMb = 0;
-    uint32_t channelCount = 2;
-    // 只在第一次 process 时打一条日志：确认效果真的进了处理链，
-    // 以及 HAL 实际给的格式/通道/访问模式（这些值决定了后面走哪个分支）
-    bool processLogged = false;
-    // 格式无法识别时只提示一次：否则每帧都打会把日志刷爆
-    bool badFormatLogged = false;
+using std::memory_order_relaxed;
+
+// 单次原子读即可得到同一份配置的格式、声道数和输出模式。
+struct alignas(4) ProcessConfig {
+    uint8_t format;
+    uint8_t channels;
+    uint8_t access;
+    uint8_t reserved;
 };
+static_assert(sizeof(ProcessConfig) == 4);
+static_assert(std::atomic<ProcessConfig>::is_always_lock_free);
+static_assert(std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<int32_t>::is_always_lock_free);
+static_assert(std::atomic<float>::is_always_lock_free);
 
-inline float mbToLinear(int32_t mb) {
-    if (mb <= static_cast<int32_t>(kSilenceMb)) return 0.0f;
-    return powf(10.0f, static_cast<float>(mb) / 2000.0f);
-}
+struct MonoPanContext {
+    const effect_interface_s *itfe = nullptr;  // handle 指向首成员
+    // 只有控制线程访问完整配置。串行化命令也保证同一声道的 mB 与增益更新顺序。
+    std::mutex commandMutex;
+    effect_config_t config{};
+    std::atomic<ProcessConfig> processing{ProcessConfig{}};
+    std::atomic<bool> enabled{false};
+    std::atomic<bool> mono{false};
+    std::atomic<int32_t> leftMb{0};
+    std::atomic<int32_t> rightMb{0};
+    std::atomic<float> leftGain{1.0f};
+    std::atomic<float> rightGain{1.0f};
+    std::atomic<bool> badFormatLogged{false};
+#ifdef MONOPAN_DEBUG
+    std::atomic<bool> processLogged{false};
+#endif
+};
+static_assert(offsetof(MonoPanContext, itfe) == 0);
 
-inline float clampUnit(float v) {
-    if (v > 1.0f) return 1.0f;
-    if (v < -1.0f) return -1.0f;
-    return v;
-}
-
-inline uint32_t channelCountOf(uint32_t mask) {
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < 32; ++i) {
-        if (mask & (1u << i)) ++n;
+uint8_t channelCountOf(uint32_t mask) {
+    // audio_channel_mask_t 的最高两位是表示方式，位置掩码 (0) 和索引掩码 (2) 有效。
+    const uint32_t representation = mask >> 30;
+    if (representation != 0 && representation != 2) return 0;
+    mask &= 0x3fffffffu;
+    uint8_t count = 0;
+    while (mask) {
+        mask &= mask - 1;
+        ++count;
     }
-    return n == 0 ? 2u : n;
+    return count;
 }
 
-/**
- * effect_param_t 里的 value 永远从 data 的 32 位边界开始（AOSP 明确约定），
- * 所以偏移是 psize 向上取整到 4。
- */
-inline uint32_t valueOffset(uint32_t psize) {
+bool supportedFormat(uint8_t format) {
+    return format == AUDIO_FORMAT_PCM_FLOAT || format == AUDIO_FORMAT_PCM_16_BIT ||
+           format == AUDIO_FORMAT_PCM_32_BIT;
+}
+
+void logBadFormat(MonoPanContext *ctx, uint8_t format) {
+    if (!ctx->badFormatLogged.exchange(true, memory_order_relaxed)) {
+        logLine("不支持的 PCM 格式 %#x，拒绝处理", static_cast<unsigned>(format));
+    }
+}
+
+// 包含头部在内的所有命令字段都可能未对齐。
+template <typename T>
+T readField(const void *data) {
+    T value;
+    memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+constexpr size_t valueOffset(uint32_t psize) {
     return (psize + 3u) & ~3u;
 }
 
-inline void replyOk(uint32_t *replySize, void *pReplyData) {
-    if (replySize != nullptr && pReplyData != nullptr && *replySize >= sizeof(int32_t)) {
-        *reinterpret_cast<int32_t *>(pReplyData) = 0;
-    }
+bool canReply(const uint32_t *size, const void *data, size_t required) {
+    return size && data && *size >= required;
 }
 
-template <typename Sample, typename LoadFn, typename StoreFn>
-int32_t processPcm(const Sample *src, Sample *dst, uint32_t frames, uint32_t channels,
-                   bool mono, float gl, float gr, bool accumulate,
-                   LoadFn load, StoreFn store) {
-    const bool stereo = channels >= 2;
-    for (uint32_t i = 0; i < frames; ++i) {
-        float l = stereo ? load(src[2 * i]) : load(src[i]);
-        float r = stereo ? load(src[2 * i + 1]) : l;
-        if (mono) {
-            const float m = (l + r) * 0.5f;
-            l = m;
-            r = m;
-        }
-        if (stereo) {
-            const float outL = clampUnit(l * gl);
-            const float outR = clampUnit(r * gr);
-            dst[2 * i] = store(accumulate ? clampUnit(load(dst[2 * i]) + outL) : outL);
-            dst[2 * i + 1] = store(accumulate ? clampUnit(load(dst[2 * i + 1]) + outR) : outR);
-        } else {
-            const float outM = clampUnit(l * gl);
-            dst[i] = store(accumulate ? clampUnit(load(dst[i]) + outM) : outM);
-        }
-    }
+int32_t replyOk(uint32_t *size, void *data) {
+    const int32_t status = 0;
+    if (!canReply(size, data, sizeof(status))) return -EINVAL;
+    memcpy(data, &status, sizeof(status));
+    *size = sizeof(status);
     return 0;
 }
 
-int32_t processFloat(const float *src, float *dst, uint32_t frames, uint32_t channels,
-                     bool mono, float gl, float gr, bool accumulate) {
-    return processPcm(src, dst, frames, channels, mono, gl, gr, accumulate,
-                      [](float v) { return v; },
-                      [](float v) { return v; });
+int32_t setParam(MonoPanContext *ctx, int32_t param, int32_t value) {
+    if (param == 0) {
+        ctx->mono.store(value != 0, memory_order_relaxed);
+        return 0;
+    }
+    if (param != 1 && param != 2) return -EINVAL;
+    const float gain = value <= -6000 ? 0.0f : std::pow(10.0f, value / 2000.0f);
+    if (!std::isfinite(gain)) return -EINVAL;
+    (param == 1 ? ctx->leftMb : ctx->rightMb).store(value, memory_order_relaxed);
+    (param == 1 ? ctx->leftGain : ctx->rightGain).store(gain, memory_order_relaxed);
+    return 0;
+}
+
+int32_t paramCommand(MonoPanContext *ctx, bool set, uint32_t cmdSize, const void *cmd,
+                     uint32_t *replySize, void *reply) {
+    if (!cmd || cmdSize < sizeof(effect_param_t)) return -EINVAL;
+    const auto header = readField<effect_param_t>(cmd);
+    if (header.psize != sizeof(int32_t) || cmdSize < sizeof(header) + header.psize) {
+        return -EINVAL;
+    }
+    const auto *payload = static_cast<const uint8_t *>(cmd) + sizeof(header);
+    const int32_t param = readField<int32_t>(payload);
+    const size_t offset = valueOffset(header.psize);
+    if (set) {
+        if ((header.vsize != sizeof(int16_t) && header.vsize != sizeof(int32_t)) ||
+            cmdSize < sizeof(header) + offset + header.vsize ||
+            !canReply(replySize, reply, sizeof(int32_t))) return -EINVAL;
+        const int32_t value = header.vsize == sizeof(int16_t)
+                ? readField<int16_t>(payload + offset) : readField<int32_t>(payload + offset);
+        logDebug("SET_PARAM: param=%d value=%d vsize=%u", param, value, header.vsize);
+        if (setParam(ctx, param, value) != 0) return -EINVAL;
+        return replyOk(replySize, reply);
+    }
+
+    const uint32_t required = sizeof(header) + offset + sizeof(int32_t);
+    if (!canReply(replySize, reply, required)) return -EINVAL;
+    int32_t value;
+    switch (param) {
+        case 0: value = ctx->mono.load(memory_order_relaxed); break;
+        case 1: value = ctx->leftMb.load(memory_order_relaxed); break;
+        case 2: value = ctx->rightMb.load(memory_order_relaxed); break;
+        default: return -EINVAL;
+    }
+    const effect_param_t response{0, sizeof(param), sizeof(value)};
+    auto *dst = static_cast<uint8_t *>(reply) + sizeof(response);
+    memcpy(reply, &response, sizeof(response));
+    memcpy(dst, &param, sizeof(param));
+    memcpy(dst + offset, &value, sizeof(value));
+    *replySize = required;
+    return 0;
+}
+
+// 在原始采样单位内运算。double 可精确表示 S32 及两路之和，0 dB 直通不丢低位。
+template <typename Sample>
+Sample mixSample(double sample, float gain, Sample previous) {
+    const double mixed = sample * gain + previous;
+    if constexpr (std::is_same_v<Sample, float>) {
+        return static_cast<float>(std::clamp(mixed, -1.0, 1.0));
+    } else {
+        using Limits = std::numeric_limits<Sample>;
+        const double limited = std::clamp<double>(mixed, Limits::min(), Limits::max());
+        return static_cast<Sample>(std::round(limited));
+    }
+}
+
+template <typename Sample>
+int32_t processPcm(const void *input, void *output, size_t frames, ProcessConfig config,
+                   bool mono, float gl, float gr) {
+    const auto *src = static_cast<const Sample *>(input);
+    auto *dst = static_cast<Sample *>(output);
+    const bool stereo = config.channels == 2;
+    const bool accumulate = config.access == EFFECT_BUFFER_ACCESS_ACCUMULATE;
+    if (frames > SIZE_MAX / sizeof(Sample) / config.channels) return -EINVAL;
+    if constexpr (std::is_integral_v<Sample>) {
+        if (!accumulate && (!stereo || !mono) && gl == 1.0f && (!stereo || gr == 1.0f)) {
+            if (src != dst) memmove(dst, src, frames * config.channels * sizeof(Sample));
+            return 0;
+        }
+    }
+    for (size_t i = 0; i < frames; ++i, src += config.channels, dst += config.channels) {
+        double l = src[0];
+        double r = stereo ? src[1] : l;
+        if (mono && stereo) l = r = (l + r) * 0.5;
+        dst[0] = mixSample<Sample>(l, gl, accumulate ? dst[0] : Sample{});
+        if (stereo) dst[1] = mixSample<Sample>(r, gr, accumulate ? dst[1] : Sample{});
+    }
+    return 0;
 }
 
 /* ---------------- 控制接口实现 ---------------- */
@@ -193,11 +269,12 @@ const effect_interface_s kInterface = {
     monoPanProcess,
     monoPanCommand,
     monoPanGetDescriptor,
+    nullptr,  // process_reverse
 };
 
 const effect_descriptor_t kDescriptor = {
-    { 0x9a1b2c3d, 0x1234, 0x5678, 0x9abc, { 0xde, 0xf0, 0x11, 0x22, 0x33, 0x44 } },
-    { 0x9a1b2c3d, 0x1234, 0x5678, 0x9abc, { 0xde, 0xf0, 0x11, 0x22, 0x33, 0x44 } },
+    kMonoPanUuid,
+    kMonoPanUuid,
     // 这台 HAL：库级要 3.0、effect 级要 2.0，两者分开
     MONOPAN_DESC_API_VERSION,
     // 必须是 HIDL 编码的 INSERT|INSERT_FIRST(0x8)；
@@ -209,215 +286,93 @@ const effect_descriptor_t kDescriptor = {
     "EOOK-ZORE",
 };
 
-int32_t monoPanProcess(effect_handle_t self, audio_buffer_t *inBuffer, audio_buffer_t *outBuffer) {
-    if (self == nullptr) return -EINVAL;
-    MonoPanContext *ctx = reinterpret_cast<MonoPanContext *>(self);
-    if (!ctx->enabled) return 0;
-    if (inBuffer == nullptr || inBuffer->raw == nullptr) return -EINVAL;
+int32_t monoPanProcess(effect_handle_t self, audio_buffer_t *in, audio_buffer_t *out) {
+    if (!self) return -EINVAL;
+    auto *ctx = reinterpret_cast<MonoPanContext *>(self);
+    if (!ctx->enabled.load(std::memory_order_acquire)) return -ENODATA;
+    if (!in || !in->raw) return -EINVAL;
+    if (!out) out = in;
+    if (!out->raw || out->frameCount < in->frameCount) return -EINVAL;
 
-    const uint32_t frames = static_cast<uint32_t>(inBuffer->frameCount);
-    if (frames == 0) return 0;
-
-    audio_buffer_t *out = (outBuffer != nullptr && outBuffer->raw != nullptr) ? outBuffer : inBuffer;
-    const float gl = mbToLinear(ctx->leftMb);
-    const float gr = mbToLinear(ctx->rightMb);
-    const bool accumulate =
-            (ctx->config.outputCfg.accessMode == EFFECT_BUFFER_ACCESS_ACCUMULATE);
-
-    if (!ctx->processLogged) {
-        ctx->processLogged = true;
-        // 这条日志回答「效果到底有没有进处理链」：
-        // 有 = 链路正常；没有 = 即使 dumpsys 显示 Enabled 也只是挂了名字，没被调用
-        logLine("process 首次调用: frames=%u channels=%u format=%#x enabled=%d mono=%d "
-                "leftMb=%d rightMb=%d access=%u inPlace=%d",
-                frames, ctx->channelCount, ctx->config.inputCfg.format,
-                ctx->enabled ? 1 : 0, ctx->mono ? 1 : 0, ctx->leftMb, ctx->rightMb,
-                ctx->config.outputCfg.accessMode,
-                (inBuffer->raw == out->raw) ? 1 : 0);
+    const auto config = ctx->processing.load(memory_order_relaxed);
+    const bool mono = ctx->mono.load(memory_order_relaxed);
+    const float gl = ctx->leftGain.load(memory_order_relaxed);
+    const float gr = ctx->rightGain.load(memory_order_relaxed);
+#ifdef MONOPAN_DEBUG
+    if (!ctx->processLogged.load(memory_order_relaxed) &&
+        !ctx->processLogged.exchange(true, memory_order_relaxed)) {
+        logDebug("process 首次调用: frames=%zu channels=%u format=%#x mono=%d inPlace=%d",
+                 in->frameCount, config.channels, config.format, mono, in->raw == out->raw);
     }
-
-    switch (ctx->config.inputCfg.format) {
+#endif
+    switch (config.format) {
         case AUDIO_FORMAT_PCM_FLOAT:
-            return processFloat(inBuffer->f32, out->f32, frames, ctx->channelCount,
-                                ctx->mono, gl, gr, accumulate);
+            return processPcm<float>(in->raw, out->raw, in->frameCount, config, mono, gl, gr);
         case AUDIO_FORMAT_PCM_16_BIT:
-            return processPcm(inBuffer->s16, out->s16, frames, ctx->channelCount,
-                              ctx->mono, gl, gr, accumulate,
-                              [](int16_t v) { return v / 32768.0f; },
-                              [](float v) { return static_cast<int16_t>(v * 32767.0f); });
+            return processPcm<int16_t>(in->raw, out->raw, in->frameCount, config, mono, gl, gr);
         case AUDIO_FORMAT_PCM_32_BIT:
-            return processPcm(inBuffer->s32, out->s32, frames, ctx->channelCount,
-                              ctx->mono, gl, gr, accumulate,
-                              [](int32_t v) { return static_cast<float>(v) / 2147483648.0f; },
-                              [](float v) { return static_cast<int32_t>(v * 2147483520.0f); });
+            return processPcm<int32_t>(in->raw, out->raw, in->frameCount, config, mono, gl, gr);
         default:
-            // 走到这里说明 SET_CONFIG 给出的 format 不在已知集合内（正常情况应命中
-            // 上面的 float/s16/s32 分支）。这台 HAL 的格式在实测布局里能正确读出，
-            // 所以这里只是最后一道保护：绝不产出噪声，但留下证据。
-            // 按 float 兜底——本机 dumpsys 里该 effect 的 data 就是 float。
-            if (!ctx->badFormatLogged) {
-                ctx->badFormatLogged = true;
-                logLine("process: format=%#x 未匹配已知分支，按 float 兜底处理",
-                        ctx->config.inputCfg.format);
-            }
-            return processFloat(inBuffer->f32, out->f32, frames, ctx->channelCount,
-                                ctx->mono, gl, gr, accumulate);
+            logBadFormat(ctx, config.format);
+            return -EINVAL;
     }
 }
 
 int32_t monoPanCommand(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
                        void *pCmdData, uint32_t *replySize, void *pReplyData) {
-    MonoPanContext *ctx = reinterpret_cast<MonoPanContext *>(self);
-    if (ctx == nullptr) return -EINVAL;
+    if (!self) return -EINVAL;
+    auto *ctx = reinterpret_cast<MonoPanContext *>(self);
+    std::lock_guard<std::mutex> lock(ctx->commandMutex);
 
     switch (cmdCode) {
         case EFFECT_CMD_INIT:
-            replyOk(replySize, pReplyData);
-            return 0;
+            return replyOk(replySize, pReplyData);
 
         case EFFECT_CMD_SET_CONFIG: {
-            if (pCmdData == nullptr || cmdSize < sizeof(effect_config_t)) {
-                logLine("SET_CONFIG: bad cmdSize=%u", cmdSize);
-                return -EINVAL;
-            }
+            if (!pCmdData || cmdSize != sizeof(effect_config_t) ||
+                !canReply(replySize, pReplyData, sizeof(int32_t))) return -EINVAL;
             logHex("SET_CONFIG raw", pCmdData, cmdSize);
-            if (cmdSize >= kHalConfigSize) {
-                // 这台 HAL（android.hardware.audio.service）发 64 字节，与 AOSP 的
-                // effect_config_t（32 字节、字段全是 uint32）布局不同。实测原始字节：
-                //   每份 32 字节，input 在前、output 在后，两份结构完全一致
-                //     +0 / +4   保留，恒 0
-                //     +8        samplingRate      （48000 → 80 bb 00 00）
-                //     +12       channels          （立体声 → 03 00 00 00）
-                //     +28       format            （1 字节枚举，05 = PCM_FLOAT）
-                //     +29       accessMode        （1 字节：input=01 READ，output=00 WRITE）
-                //
-                // 照 AOSP 定义 memcpy 会把采样率(48000=0xbb80)读进 format 字段，
-                // process 的 switch 匹配不到任何格式分支、静默 return 0 ——
-                // 这就是「效果已 Enabled 但听感毫无变化」的根因。
-                const uint8_t *raw = static_cast<const uint8_t *>(pCmdData);
-                const uint32_t out = kHalConfigSize / 2;  // 第二份（output）起点
-                ctx->config.inputCfg.samplingRate = readU32At(raw + 8);
-                ctx->config.inputCfg.channels = readU32At(raw + 12);
-                ctx->config.inputCfg.format = raw[28];
-                ctx->config.inputCfg.accessMode = raw[29];
-                ctx->config.outputCfg.samplingRate = readU32At(raw + out + 8);
-                ctx->config.outputCfg.channels = readU32At(raw + out + 12);
-                ctx->config.outputCfg.format = raw[out + 28];
-                ctx->config.outputCfg.accessMode = raw[out + 29];
-                logLine("SET_CONFIG: HAL64 rate=%u chMask=%#x format=%#x access(in=%u out=%u)",
-                        ctx->config.inputCfg.samplingRate, ctx->config.inputCfg.channels,
-                        ctx->config.inputCfg.format, ctx->config.inputCfg.accessMode,
-                        ctx->config.outputCfg.accessMode);
-            } else {
-                // 其他设备若按 AOSP 的 32 字节布局传来，照原样解析
-                memcpy(&ctx->config, pCmdData, sizeof(effect_config_t));
-                logLine("SET_CONFIG: AOSP32 rate=%u chMask=%#x format=%#x access=%u",
-                        ctx->config.inputCfg.samplingRate, ctx->config.inputCfg.channels,
-                        ctx->config.inputCfg.format, ctx->config.outputCfg.accessMode);
-            }
-            ctx->channelCount = channelCountOf(ctx->config.inputCfg.channels);
-            replyOk(replySize, pReplyData);
-            return 0;
-        }
-
-        case EFFECT_CMD_GET_CONFIG:
-            if (pReplyData == nullptr || replySize == nullptr ||
-                *replySize < sizeof(effect_config_t)) {
+            effect_config_t config;
+            memcpy(&config, pCmdData, sizeof(config));
+            const auto &in = config.inputCfg;
+            const auto &out = config.outputCfg;
+            const uint8_t channels = channelCountOf(in.channels);
+            if (!supportedFormat(in.format) || !supportedFormat(out.format)) {
+                logBadFormat(ctx, supportedFormat(in.format) ? out.format : in.format);
                 return -EINVAL;
             }
-            memcpy(pReplyData, &ctx->config, sizeof(effect_config_t));
+            if (in.format != out.format || in.channels != out.channels ||
+                (channels != 1 && channels != 2) || !in.samplingRate ||
+                in.samplingRate != out.samplingRate ||
+                (out.accessMode != EFFECT_BUFFER_ACCESS_WRITE &&
+                 out.accessMode != EFFECT_BUFFER_ACCESS_ACCUMULATE)) return -EINVAL;
+
+            memcpy(&ctx->config, &config, sizeof(config));
+            ctx->processing.store({in.format, channels, out.accessMode, 0}, memory_order_relaxed);
+            logLine("SET_CONFIG: size=%u rate=%u chMask=%#x format=%#x access(in=%u out=%u)",
+                    cmdSize, in.samplingRate, in.channels, in.format, in.accessMode, out.accessMode);
+            return replyOk(replySize, pReplyData);
+        }
+        case EFFECT_CMD_GET_CONFIG:
+            if (!canReply(replySize, pReplyData, sizeof(ctx->config))) return -EINVAL;
+            memcpy(pReplyData, &ctx->config, sizeof(ctx->config));
+            *replySize = sizeof(ctx->config);
             return 0;
 
         case EFFECT_CMD_RESET:
             return 0;
-
         case EFFECT_CMD_ENABLE:
-            ctx->enabled = true;
-            logLine("enabled");
-            replyOk(replySize, pReplyData);
-            return 0;
-
-        case EFFECT_CMD_DISABLE:
-            ctx->enabled = false;
-            replyOk(replySize, pReplyData);
-            return 0;
-
-        case EFFECT_CMD_SET_PARAM: {
-            logDebug("SET_PARAM: cmdSize=%u", cmdSize);
-            if (pCmdData == nullptr || cmdSize < sizeof(effect_param_t)) {
-                logLine("SET_PARAM: 数据太短 (cmdSize=%u needs %zu)", cmdSize,
-                        sizeof(effect_param_t));
-                return -EINVAL;
-            }
-            const effect_param_t *p = static_cast<const effect_param_t *>(pCmdData);
-            logDebug("SET_PARAM: status=%d psize=%u vsize=%u", p->status, p->psize, p->vsize);
-            if (p->psize < sizeof(int32_t) || p->vsize < sizeof(int16_t)) {
-                logLine("SET_PARAM: psize/vsize 不足");
-                return -EINVAL;
-            }
-            const int32_t param = *reinterpret_cast<const int32_t *>(p->data);
-            // value 可能是 4 字节（int 重载）或 2 字节（short 重载）。
-            // 这台 ROM 只暴露 setParameter(int[], short[])，传下来的 vsize 就是 2；
-            // 照旧的 >= sizeof(int32_t) 判断会把合法的参数拒掉。
-            int32_t value;
-            if (p->vsize >= sizeof(int32_t)) {
-                value = *reinterpret_cast<const int32_t *>(p->data + valueOffset(p->psize));
-            } else {
-                value = *reinterpret_cast<const int16_t *>(p->data + valueOffset(p->psize));
-            }
-            logDebug("SET_PARAM: param=%d value=%d (vsize=%u)", param, value, p->vsize);
-            switch (param) {
-                case 0:
-                    ctx->mono = (value != 0);
-                    break;
-                case 1:
-                    ctx->leftMb = value;
-                    break;
-                case 2:
-                    ctx->rightMb = value;
-                    break;
-                default:
-                    logLine("SET_PARAM: 未知 param=%d，返回 -EINVAL", param);
-                    return -EINVAL;
-            }
-            replyOk(replySize, pReplyData);
-            logDebug("SET_PARAM: OK");
+        case EFFECT_CMD_DISABLE: {
+            if (replyOk(replySize, pReplyData) != 0) return -EINVAL;
+            const bool enable = cmdCode == EFFECT_CMD_ENABLE;
+            ctx->enabled.store(enable, std::memory_order_release);
+            logLine("%s", enable ? "enabled" : "disabled");
             return 0;
         }
-
-        case EFFECT_CMD_GET_PARAM: {
-            if (pCmdData == nullptr || pReplyData == nullptr || replySize == nullptr) {
-                return -EINVAL;
-            }
-            effect_param_t *reply = static_cast<effect_param_t *>(pReplyData);
-            const effect_param_t *req = static_cast<const effect_param_t *>(pCmdData);
-            if (req->psize < sizeof(int32_t)) return -EINVAL;
-            const int32_t param = *reinterpret_cast<const int32_t *>(req->data);
-            int32_t value = 0;
-            switch (param) {
-                case 0: value = ctx->mono ? 1 : 0; break;
-                case 1: value = ctx->leftMb; break;
-                case 2: value = ctx->rightMb; break;
-                default: return -EINVAL;
-            }
-            reply->status = 0;
-            reply->psize = sizeof(int32_t);
-            reply->vsize = sizeof(int32_t);
-            memcpy(reply->data, &param, sizeof(int32_t));
-            memcpy(reply->data + valueOffset(reply->psize), &value, sizeof(int32_t));
-            *replySize = sizeof(effect_param_t) + valueOffset(sizeof(int32_t)) +
-                    sizeof(int32_t);
-            return 0;
-        }
-
-        case EFFECT_CMD_OFFLOAD:
-            // 这个效果必须拿到 PCM 才能做 (L+R)/2 合并，offload 通路里 process
-            // 根本不会被调用。以前和下面那组一起 return 0，等于向 AudioFlinger
-            // 声明「我支持 offload」，会让效果被排到 bypass 链上。
-            // 明确拒绝：应答需要 audio_offload_info_t，我们填不出来，按 AOSP 约定
-            // 不支持就返回 -EINVAL。
-            logLine("OFFLOAD: 不支持，返回 -EINVAL");
-            return -EINVAL;
+        case EFFECT_CMD_SET_PARAM:
+        case EFFECT_CMD_GET_PARAM:
+            return paramCommand(ctx, cmdCode == EFFECT_CMD_SET_PARAM, cmdSize, pCmdData,
+                                replySize, pReplyData);
 
         case EFFECT_CMD_SET_DEVICE:
         case EFFECT_CMD_SET_VOLUME:
@@ -425,14 +380,10 @@ int32_t monoPanCommand(effect_handle_t self, uint32_t cmdCode, uint32_t cmdSize,
         case EFFECT_CMD_SET_CONFIG_REVERSE:
         case EFFECT_CMD_SET_INPUT_DEVICE:
         case EFFECT_CMD_SET_AUDIO_SOURCE:
-            // 这些对本效果没有意义，返回 0 让 AudioFlinger 继续走
             return 0;
-
+        case EFFECT_CMD_OFFLOAD:  // 合并需要 PCM，不能声明支持硬件 offload。
         default:
-            // 任何未处理命令都留一条：如果 SET_PARAM 没走到上面的分支，
-            // 这里会打印意外到达的命令码，能直接看出 HAL 传了什么
-            logLine("command: 未处理 cmdCode=%u cmdSize=%u", cmdCode, cmdSize);
-            return 0;
+            return -EINVAL;
     }
 }
 
@@ -486,7 +437,10 @@ int32_t monoPanLibGetDescriptor(const effect_uuid_t *uuid, effect_descriptor_t *
 
 }  // namespace
 
-extern "C" __attribute__((visibility("default")))
+extern "C" {
+#ifndef MONOPAN_HOST_TEST
+__attribute__((visibility("default")))
+#endif
 audio_effect_library_t AUDIO_EFFECT_LIBRARY_INFO_SYM = {
     AUDIO_EFFECT_LIBRARY_TAG,
     MONOPAN_LIB_API_VERSION,
@@ -496,3 +450,4 @@ audio_effect_library_t AUDIO_EFFECT_LIBRARY_INFO_SYM = {
     monoPanRelease,
     monoPanLibGetDescriptor,
 };
+}  // extern "C"

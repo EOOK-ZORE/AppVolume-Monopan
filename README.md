@@ -1,6 +1,8 @@
-# MonoPan
+# MonoPan v1.1.0
 
-Android **单声道合并音效**库。通过 Magisk 模块注入自定义 `AudioEffect`，把任意音频会话的立体声合并为单声道，并可独立控制左右声道增益——用于补足 AOSP 自带 `downmix` 只做「多声道 → 立体声」、对已是 2 声道的输入不做处理的缺口。
+Android **单声道合并音效**库。Magisk 模块注册自定义 `AudioEffect`，配套 App 将它挂载到目标音频会话。MonoPan 把立体声合并为单声道，并提供可选左右增益。配套 App 的「声道位置」仍由 DynamicsProcessing（DP）负责。
+
+> **刷入前请核对机型。** 模块提供 32 位和 64 位库，两份静态 `audio_effects.xml` 仅针对 Lenovo TB-9707F / kona 适配。在其他设备上直接覆盖厂商配置可能导致音效丢失或无声。
 
 ![release](https://img.shields.io/github/v/release/EOOK-ZORE/AppVolume-Monopan) ![platform](https://img.shields.io/badge/platform-Android%2010%2B-green) ![abi](https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a-orange) ![license](https://img.shields.io/badge/license-MIT-blue)
 
@@ -21,7 +23,7 @@ Android **单声道合并音效**库。通过 Magisk 模块注入自定义 `Audi
 
 | 参数 | 名称 | 含义 |
 | --- | --- | --- |
-| `0` | `mono` | `1` = 两耳输出 `(L+R)/2`，`0` = 直通 |
+| `0` | `mono` | `1` = 两耳输出 `(L+R)/2`，`0` = 保持声道分离（增益仍有效） |
 | `1` | `leftMb` | 左声道增益，`0.01 dB`，`<= -6000` 视为静音 |
 | `2` | `rightMb` | 右声道增益，同上 |
 
@@ -41,27 +43,16 @@ App ──AudioEffect──► AudioFlinger ──► libmonopan.so(process) ─
 
 ## 关于杜比音效
 
-本模块默认**移除系统自带杜比音效（Dolby Atmos）的音频效果注册**：
+自 **v1.1.0** 起，模块默认保留原厂杜比全景声（Dolby Atmos）注册，与 MonoPan 共存。在 Lenovo TB-9707F / kona 上实测，MonoPan 处理目标 track session，DAP 处理输出混音（session 0），两者串联播放正常。
 
-- **模块自动处理**：`audio_effects.xml` 中 `dap` / `dvl` / `gamedap` 的注册已成对注释（主配置与 `sku_taro` 各 17 行）
-- **建议手动停用**（可选，避免系统服务反复尝试加载杜比效果）：
-  ```sh
-  su -c 'pm disable-user --user 0 com.dolby.daxservice'
-  su -c 'pm disable-user --user 0 com.dolby.dolbyvisionservice'
-  ```
+主配置和 `sku_taro` 配置各恢复 17 行，包括 `dap`、`dvl`、`gamedap`、五个 `dlb_*_listener` 及其流绑定。原厂 `vqe` 状态保持不变，主配置中注释，`sku_taro` 中启用。
 
-**原因**：本机实测杜比 DAP 与 MonoPan 共存时状态不稳定——
+**从旧版升级**时，如果曾手动停用以下服务，请在设备终端中恢复相应的软件包并重启。模块不会自行更改软件包启用状态。未停用过的用户无需执行。
 
-- 扬声器模式下杜比由 ROM 强制启用且无法关闭
-- DAP 句柄时有时无（`AudioFlinger: Dolby Effect is NULL`）
-- `vendor.dolby.dap.param.tee` 参数读不到，DAP 空跑
-- 有线耳机与蓝牙场景下同样无法可靠控制
-
-这些会干扰合并声道的挂载与参数下发，因此默认移除。
-
-**影响**：扬声器、有线耳机、蓝牙场景均不再有杜比音效，输出为设备原始音质。
-
-**恢复杜比**：卸载模块（或在 XML 中取消注释），若此前手动停用过服务再执行 `su -c 'pm enable com.dolby.daxservice'` 并重启即可，但可能重新引入上述不稳定。
+```sh
+su -c 'pm enable --user 0 com.dolby.daxservice'
+su -c 'pm enable --user 0 com.dolby.dolbyvisionservice'
+```
 
 ## 使用要求
 
@@ -69,19 +60,19 @@ App ──AudioEffect──► AudioFlinger ──► libmonopan.so(process) ─
 - Magisk（模块以 overlay 方式注入，可随时卸载回滚）
 - [Shizuku](https://shizuku.rikka.app/)（供配套 App 读取目标音频会话 ID）
 - 配套 [AppVolume](#下载) 用于挂载效果与下发参数
-- 已验证设备：Lenovo TB-9707F（Android 13 / SDK 33，高通 taro，32 位 HIDL audio HAL）
+- 已验证设备：Lenovo TB-9707F（Android 13 / SDK 33，高通 kona，32 位 HIDL audio HAL）
 
 > 其他设备可能对 `AELI.version`（需 3.0）与 `descriptor.apiVersion`（需 2.0）有不同要求，
 > 可用 `build_monopan.ps1` 的 `-LibApi` / `-DescApi` 参数重新编译；`module/system/vendor/etc/audio_effects.xml` 也需按目标设备的原厂配置适配。
 
 ## 下载
 
-本仓库采用独立语义化版本，自 [v1.0.0](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/tag/v1.0.0) 起正式发布。可在发布页查看校验值与更新日志，或直接下载以下组件。
+模块 [v1.1.0](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/tag/v1.1.0)（`versionCode=19`）与配套客户端分别下载。发布页提供更新日志与模块校验值。
 
 | 文件 | 说明 |
 | --- | --- |
-| [`MonoPanEffect-1.0.0.zip`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/download/v1.0.0/MonoPanEffect-1.0.0.zip) | Magisk 模块：音效库（32/64 位）与 `audio_effects.xml` 配置 |
-| [`AppVolume-1.9.4-panrestore.apk`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/download/v1.0.0/AppVolume-1.9.4-panrestore.apk) | 配套 App：提供「合并声道」开关，负责把效果挂到目标会话 |
+| [`MonoPanEffect-1.1.0.zip`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/download/v1.1.0/MonoPanEffect-1.1.0.zip) | Magisk 模块：音效库（32/64 位）与 `audio_effects.xml` 配置 |
+| [`AppVolume-1.9.4-panrestore.apk`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/download/v1.1.0/AppVolume-1.9.4-panrestore.apk) | 配套 App：提供「合并声道」开关，负责把效果挂到目标会话 |
 
 模块负责音效本身，App 负责挂载与下发参数，**两者需要配合使用**。
 
@@ -89,10 +80,10 @@ App ──AudioEffect──► AudioFlinger ──► libmonopan.so(process) ─
 
 ## 安装
 
-1. 在 Magisk App 中刷入 `MonoPanEffect-1.0.0.zip`，重启设备
+1. 在 Magisk App 中刷入 `MonoPanEffect-1.1.0.zip`，重启设备
 2. 启动 Shizuku，安装配套 `AppVolume-1.9.4-panrestore.apk`（`versionCode 18`）并授予 Shizuku 权限
 3. 确认模块未处于禁用状态：`ls /data/adb/modules/monopan_effect/disable` 应不存在
-4. （可选）按「[关于杜比音效](#关于杜比音效)」停用 `com.dolby.daxservice`
+4. 曾手动停用杜比服务的用户按「[关于杜比音效](#关于杜比音效)」恢复相应服务并重启
 
 模块会把 `.so` 铺到四个位置（32/64 位 × `/system` `/vendor`）：
 
@@ -103,80 +94,83 @@ system/vendor/lib/soundfx/libmonopan.so
 system/vendor/lib64/soundfx/libmonopan.so
 ```
 
-SELinux 使用 `system_lib_file`（`customize.sh` 与 `post-fs-data.sh` 中处理）。
+安装阶段校验四份库及两份 XML 并设置权限 `0644`。库优先使用 `system_lib_file`，失败时尝试 `vendor_file`。XML 使用 `vendor_configs_file`。开机挂载前仅在模块目录内重新设置 SELinux 上下文。
 
-**卸载 / 回滚**：在 Magisk App 中停用或卸载模块并重启即可完全还原系统原始音频配置。
+**卸载 / 回滚**：在 Magisk App 中停用或卸载模块并重启即可撤销文件覆盖。手动更改的软件包状态需单独恢复。
 
 ## 构建
 
-需要 Android NDK（默认 `F:\Android\sdk\ndk\27.0.12077973`，可用 `-Ndk` 覆盖）：
+在仓库根目录用 Windows PowerShell 和 Android NDK 构建。默认 NDK 路径为 `F:\Android\sdk\ndk\27.0.12077973`。
 
 ```powershell
-# 默认构建（Release：仅保留关键状态与错误日志）
+# 双 ABI Release，一键编译、校验并打包
 powershell -ExecutionPolicy Bypass -File cpp/build_monopan.ps1
 
-# 调试构建（开启 SET_CONFIG 原始十六进制转储、SET_PARAM 逐字段日志与 /dev/kmsg 写入）
-powershell -ExecutionPolicy Bypass -File cpp/build_monopan.ps1 -DebugLog
+# 双 ABI 只编译和校验
+powershell -ExecutionPolicy Bypass -File cpp/build_monopan.ps1 -NoPackage
+
+# 单 ABI 调试，指定本机 NDK 目录
+powershell -ExecutionPolicy Bypass -File cpp/build_monopan.ps1 -Ndk "F:\Android\sdk\ndk\27.0.12077973" -Abis armeabi-v7a -DebugLog -NoPackage
 ```
 
-常用参数：`-Ndk <路径>`、`-Api <级别>`（默认 `33`）、`-Abis arm64-v8a,armeabi-v7a`、`-LibApi 2|3`（默认 `3`）、`-DescApi 2|3`（默认 `2`）、`-DebugLog`。
+脚本从 [module.prop](module/module.prop) 读取版本。默认 `-Api 33`、`-LibApi 3`、`-DescApi 2`，后两项可分别选 `2` 或 `3`。`-Abis` 默认包含 `arm64-v8a` 和 `armeabi-v7a`。只构建其中一种时自动跳过打包。
 
-产物：
+| 产物 | 用途 |
+| --- | --- |
+| `dist/build/arm64-v8a/libmonopan.so` | 64 位 HAL |
+| `dist/build/armeabi-v7a/libmonopan.so` | 32 位 HAL，包括已验证设备 |
+| `dist/MonoPanEffect-1.1.0.zip` | Magisk 模块，配套 APK 单独下载 |
 
-```
-dist/build/arm64-v8a/libmonopan.so      # 64 位 HAL 用
-dist/build/armeabi-v7a/libmonopan.so    # 32 位 HAL 用
-```
-
-必须同时提供两套：本机 HAL 是 32 位进程，只搜 `/vendor/lib/soundfx/`。
-库必须静态链接 libc++（`-static-libstdc++`），设备 `/vendor` 里没有 `libc++_shared.so`。
+脚本用 NDK 的 `llvm-readelf` 核对 ELF 位数、ARM 架构、动态库类型及 `AELI` 导出，并拒绝依赖 `libc++_shared.so` 的库。两套库都通过后，脚本在独立暂存目录合并模板与四份库，生成使用正斜杠路径的 ZIP，检查根目录及必需文件，最后输出字节数和 SHA-256。
 
 ## 验证
 
+### 主机自测
+
+[tests/test_monopan.cpp](tests/test_monopan.cpp) 通过 `MONOPAN_HOST_TEST` 屏蔽 Android 日志，直接包含真实的 [monopan.cpp](cpp/monopan.cpp)。用支持 C++17 的 clang++ 即可，无需 NDK 或 Android 运行时。以下命令在仓库根目录执行。
+
+```powershell
+New-Item -ItemType Directory -Force dist/build | Out-Null
+clang++ -std=c++17 -Wall -Wextra -pedantic tests/test_monopan.cpp -o dist/build/test_monopan.exe
+./dist/build/test_monopan.exe
+```
+
+成功时输出 `MonoPan tests passed`。覆盖配置往返与拒绝、两种参数宽度、短请求和短应答、启停、三种 PCM 原地与异地处理、单声道合并、左右增益、静音及饱和累加。主机自测只覆盖当前进程位宽，NDK 双 ABI 编译时分别检查两套布局断言。
+
+### 设备验证
+
+在配套 App 中为正在播放的应用启用「合并声道」，用左右声道内容不同的素材试听。在设备终端查看模块状态、效果链与日志。
+
 ```sh
-# 0. 模块是否真的启用（存在 disable 文件说明没挂载）
-su -c 'ls /data/adb/modules/monopan_effect/disable'
-
-# 1. 注册是否成功
-su -c 'dumpsys media.audio_flinger | grep -B2 -A8 -i monop'
-
-# 2. 库侧日志
-adb logcat -s MonoPanEffect
+su -c 'test -f /data/adb/modules/monopan_effect/module.prop && test ! -e /data/adb/modules/monopan_effect/disable && echo enabled'
+su -c 'dumpsys media.audio_flinger | grep -i -B 2 -A 8 -E "monopan|dolby|dap"'
+su -c 'logcat -d -s MonoPanEffect'
 ```
 
-期望输出（默认 Release 构建）：
+核对 MonoPan 位于目标 track session，杜比启用时 DAP 位于 session 0。合并后，原本只在一侧的内容应能在两耳听到。关闭合并后再次检查左右分离与 DP 声道位置。
 
-```
-SET_CONFIG: HAL64 rate=48000 chMask=0x3 format=0x5 access(in=1 out=0)
+32 位 HAL 使用 48 kHz 立体声浮点 PCM 时，Release 日志示例如下。
+
+```text
+SET_CONFIG: size=64 rate=48000 chMask=0x3 format=0x5 access(in=1 out=0)
 enabled
-process 首次调用: frames=1920 channels=2 format=0x5 enabled=1 mono=1 ... inPlace=1
 ```
 
-> 如需排查新设备并查看 `SET_CONFIG` 原始 64 字节 hex dump、`SET_PARAM` 逐字段日志或 `/dev/kmsg` 留痕，请使用 `-DebugLog` 重新编译。
-
-| 现象 | 含义 |
-| --- | --- |
-| `format=0x5` | 布局解析正确（若为 `0xbb80` 说明 64 字节布局解析错位） |
-| `enabled` 且 `enabled=1` | `EFFECT_CMD_ENABLE` 到达库 |
-| `process 首次调用` | 效果真的进了处理链 |
-| `未匹配已知分支，按 float 兜底` | 布局又变了，需重新 dump 原始字节 |
+64 位 HAL 对应 `size=112`。如需查看完整配置 hex dump、`SET_PARAM` 编号与值、`process` 首次调用日志，可加 `-DebugLog` 重新构建。调试库还会尝试写入 `/dev/kmsg`，是否成功取决于 HAL 权限。
 
 ## 踩坑记录
 
-调试中确认过的关键约束，换设备时优先复核：
+1. **配置大小由 HAL 进程位宽决定。** [AOSP 的 effect_config_t](https://android.googlesource.com/platform/system/media/+/refs/heads/main/audio/include/system/audio_effect.h) 包含输入和输出两份 `buffer_config_t`。早期自写头文件漏掉 `buffer`、`bufferProvider` 和 `mask`，也写错了字段宽度，导致标准 32 位 ABI 的 64 字节配置被误判为厂商私有布局。下表偏移均相对各自的 `buffer_config_t` 起点。
 
-1. **两道独立版本校验**，期望值不同：`AELI.version` → 3.0，`descriptor.apiVersion` → 2.0
-2. **`flags` 有两套编码**：legacy 的 `0x00010001` 会被新编码读成 `AUXILIARY`，
-   AudioFlinger 直接返回 `INVALID_OPERATION(-3)`，且**在库的 `create_effect` 之前**就拒绝
-3. **`setParameter(int[], short[])` 的 value 只有 2 字节**，解析必须按实际 `vsize` 取 `int32` 或 `int16`
-4. **`SET_CONFIG` 是 64 字节，不是 AOSP 的 32 字节**：每份 32 字节、input 在前 output 在后，
-   `+8`=采样率、`+12`=声道掩码、`+28`=`format`（**1 字节**）、`+29`=`accessMode`（**1 字节**）。
-   按 AOSP 定义 `memcpy` 会让 `format` 读到采样率 `0xbb80`，`process` 静默透传
-5. **`EFFECT_CMD_OFFLOAD` 必须返回 `-EINVAL`**：返回 0 等于声明支持 offload，
-   AudioFlinger 会把效果排到 bypass 链上，`process` 不会被执行
-6. **HAL 进程的 I 级 logcat 打不出来**，日志走 E 级（`__android_log_print`）；
-   `cat /dev/kmsg` 会阻塞且 HAL 进程未必有写权限，查内核日志用 `dmesg`
-7. **NDK 不带 `hardware/audio_effect.h`**，头文件为自包含摘录（`monopan_api.h`）
+   | HAL 位宽 | 单份大小 | `effect_config_t` | `samplingRate` | `channels` | `format` | `accessMode` | `mask` |
+   | --- | --- | --- | --- | --- | --- | --- | --- |
+   | 32 位 | 32 | 64 | +8 | +12 | +28 | +29 | +30 |
+   | 64 位 | 56 | 112 | +16 | +20 | +48 | +49 | +50 |
+
+2. **库和效果分别校验版本。** 已验证设备要求 `AELI.version` 为 3.0，`descriptor.apiVersion` 为 2.0。使用 `INSERT | INSERT_FIRST`（`0x8`）。此前的 `0x00010001` 会被判为 `AUXILIARY`，在创建效果前即被拒绝。
+3. **参数值有两种宽度。** `setParameter(int[], short[])` 传入 2 字节值，int 重载传入 4 字节值。读取前需检查头部、参数、对齐后的位置和值长度。
+4. **处理依赖 PCM。** `EFFECT_CMD_OFFLOAD` 返回 `-EINVAL`。未启用时 `process` 返回 `-ENODATA`，未知格式或输出帧数不足时返回 `-EINVAL`，均不写输出。控制线程预计算增益，处理线程无锁读取配置快照和控制参数。
+5. **NDK 不带完整平台头文件。** [monopan_api.h](cpp/monopan_api.h) 保留必要的 ABI 定义和编译期布局检查。
 
 ## 目录结构
 
@@ -185,18 +179,22 @@ monopan/
 ├── cpp/
 │   ├── monopan.cpp           效果实现（process / command / 库入口）
 │   ├── monopan_api.h         自包含的 legacy AudioEffect ABI 定义
-│   └── build_monopan.ps1     双 ABI 编译脚本
+│   └── build_monopan.ps1     双 ABI 构建、ELF 校验和 Magisk 打包
+├── tests/
+│   └── test_monopan.cpp      C++17 主机自测
 ├── module/                   Magisk 模块模板
 │   ├── META-INF/             Magisk 刷机脚本（update-binary / updater-script）
 │   ├── module.prop
 │   ├── customize.sh          安装时设置权限与 SELinux 上下文
-│   ├── post-fs-data.sh       开机再次修正权限
+│   ├── post-fs-data.sh       挂载前修正模块文件的 SELinux 上下文
 │   └── system/               audio_effects.xml 配置（打包时合入两套 .so）
 ├── docs/                     排查记录与实现说明
 └── dist/                     构建产物（不进版本库）
 ```
 
 ## 文档
+
+以下文档保留历史排查过程与原始数据，ABI 和杜比共存结论以各篇顶部的 v1.1.0 勘误为准。
 
 | 文档 | 内容 |
 | --- | --- |
