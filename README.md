@@ -9,8 +9,8 @@ Android **单声道合并音效**库。通过 Magisk 模块注入自定义 `Audi
 | 使用场景 | 推荐项目 | 权限要求 |
 | --- | --- | --- |
 | 只需每应用音量与左右声道平衡 | [TCBOMC/AppVolume](https://github.com/TCBOMC/AppVolume)（上游官方版） | 免 Root，需 Shizuku |
-| 声道平衡失效，日志提示 `variant 1 not available` | [EOOK-ZORE/AppVolume](https://github.com/EOOK-ZORE/AppVolume)（同作者的 `variant 0` 适配版） | 免 Root，需 Shizuku |
-| 在系统音频链路中合并为单声道 `(L+R)/2` | [EOOK-ZORE/AppVolume-Monopan](#下载)（本仓库 Release 中的 Magisk 模块 + 配套 APK） | 需 Root、Magisk 和 Shizuku |
+| 声道平衡失效、音效中断或播放会话识别不全 | [EOOK-ZORE/AppVolume](https://github.com/EOOK-ZORE/AppVolume)（全机型兼容适配版，`v1.7.6-compat` 线） | 免 Root，需 Shizuku |
+| 将立体声合并为单声道 `(L+R)/2` | [EOOK-ZORE/AppVolume-Monopan](#下载)（本仓库，Magisk 模块 + 配套客户端） | 需 Root、Magisk 和 Shizuku |
 
 ## 功能
 
@@ -76,18 +76,16 @@ App ──AudioEffect──► AudioFlinger ──► libmonopan.so(process) ─
 
 ## 下载
 
-前往 [Releases](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/latest) 查看校验值与更新日志，或直接下载最新版组件：
+本仓库采用独立语义化版本，自 [v1.0.0](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/tag/v1.0.0) 起正式发布。可在发布页查看校验值与更新日志，或直接下载以下组件。
 
 | 文件 | 说明 |
 | --- | --- |
-| [`MonoPanEffect-1.0.0.zip`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/latest/download/MonoPanEffect-1.0.0.zip) | Magisk 模块：音效库（32/64 位）与 `audio_effects.xml` 配置 |
-| [`AppVolume-1.9.4-panrestore.apk`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/latest/download/AppVolume-1.9.4-panrestore.apk) | 配套 App：提供「合并声道」开关，负责把效果挂到目标会话 |
+| [`MonoPanEffect-1.0.0.zip`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/download/v1.0.0/MonoPanEffect-1.0.0.zip) | Magisk 模块：音效库（32/64 位）与 `audio_effects.xml` 配置 |
+| [`AppVolume-1.9.4-panrestore.apk`](https://github.com/EOOK-ZORE/AppVolume-Monopan/releases/download/v1.0.0/AppVolume-1.9.4-panrestore.apk) | 配套 App：提供「合并声道」开关，负责把效果挂到目标会话 |
 
 模块负责音效本身，App 负责挂载与下发参数，**两者需要配合使用**。
 
-> **模块版本**自 `v1.0.0` 起采用独立的语义化版本号（早期排查编号 `v2.6` 已归档，`1.0.0` 的 `versionCode=18` 可直接覆盖升级旧 `2.6`）。
->
-> **配套 APK** 基于上游 [AppVolume](https://github.com/TCBOMC/AppVolume) `1.9.4` 定制（MIT），沿用上游版本号。上游项目本身不含 MonoPan 代码路径。**配套 APK 的源码不在本仓库，也不在 [EOOK-ZORE/AppVolume](https://github.com/EOOK-ZORE/AppVolume) 的 `v1.7.6-variant0` 适配版中。**
+> **配套客户端** `AppVolume-1.9.4-panrestore.apk` 基于上游 [AppVolume](https://github.com/TCBOMC/AppVolume) `1.9.4`（MIT）定制，独立于 [EOOK-ZORE/AppVolume](https://github.com/EOOK-ZORE/AppVolume) 的 `1.7.6-compat` 免 Root 分支。该客户端的源码既不在本仓库，也不在该分支中。上游官方版和免 Root 兼容版均不提供 MonoPan 的「合并声道」开关。
 
 ## 安装
 
